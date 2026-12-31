@@ -88,7 +88,7 @@ flowchart TD
 
 ### 第一步 · 判断这句话接在哪里
 
-1. [选图处理](../src/app/lab/usePhotoIntake.ts)在本机压缩照片，默认自动发起独立识别。输入框中未发送的文字、之前的对话和待确认内容都不随照片提交。普通消息由 [Chat.send](../src/app/lab/Chat.tsx) 和 [planTurn](../src/client/turn-routing.ts) 结合当前任务处理。语音先由[转写接口](../backend/daybites/web/voice.py)转成可编辑文字，用户发送后才进入对话。
+1. [选图处理](../src/app/lab/usePhotoIntake.ts)只在本机压缩、预览和裁剪照片。[输入框](../src/app/lab/Composer.tsx)在用户点发送或按回车时才提交照片和本次说明。切换页面、跨日、恢复网络都不会触发上传。普通消息由 [Chat.send](../src/app/lab/Chat.tsx) 和 [planTurn](../src/client/turn-routing.ts) 结合当前任务处理。语音先由[转写接口](../backend/daybites/web/voice.py)转成可编辑文字，用户发送后才进入对话。
 2. 网页从 `GET /api/chat-day` 读取对话和可用能力。[TaskApi.recognize](../src/client/task-api.ts) 发出 `POST /api/v2/turns`。这条路径用 `kind=meal` 发送自然语言，咨询也可能从这里进入。不能只根据 `kind` 断定用户想写账。
 3. [submit](../backend/daybites/web/runtime_api.py) 校验会话并解析请求。[Turns.admit](../backend/daybites/application/turns.py) 决定它和原任务的关系，交给通用内核受理。网页可以先收到表示“已受理、仍在执行”的 HTTP 202，再按任务编号查询进度。
 
@@ -120,7 +120,7 @@ flowchart TD
 
 [查热量](../src/app/lab/FoodPicker.tsx)调用登录后可用的 `POST /api/food-catalog`。[接口](../backend/daybites/web/catalog.py)按名称检索或接收份量参数，[换算逻辑](../backend/daybites/domain/catalog.py)扣除骨头和剩余部分，再计入实际吃下的额外配料。单独查询不创建对话，也不写入账本。想看具体数值可以跟着[烤鸡腿和米饭](NUTRITION.md#走一遍烤鸡腿和米饭)算一遍。
 
-[草稿编辑器](../src/app/lab/DraftEditor.tsx)修改当前草稿。[撤销与重置](../src/app/lab/useDraftHistory.ts)分别回到上一步和首次草稿。客户端通过任务接口同步当前版本，[服务端](../backend/daybites/domain/draft.py)保留初始内容并核对续接结果。用户手动修过鸡腿的份量，下一轮只想换掉米饭时，要检查其余食物有没有被旧结果覆盖。对照[草稿接续测试](../backend/tests/test_editable_draft.py)和[浏览器用例](../tests/editable-draft.ts)。
+[草稿编辑器](../src/app/lab/DraftEditor.tsx)固定在对话顶部。加减按钮和直接输入通过[同一套换算](../src/lib/draft-food.ts)更新营养。[撤销与重置](../src/app/lab/useDraftHistory.ts)分别回到上一步和首次草稿。客户端通过任务接口同步当前版本，[服务端](../backend/daybites/domain/draft.py)保留初始内容并核对续接结果。用户手动修过鸡腿的份量，下一轮只想换掉米饭时，要检查其余食物有没有被旧结果覆盖。对照[草稿接续测试](../backend/tests/test_editable_draft.py)和[浏览器用例](../tests/editable-draft.ts)。
 
 ### 第三步 · 需要模型时选择处理方式
 

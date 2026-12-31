@@ -741,7 +741,7 @@ class MealTurn:
         ):
             return self.result(
                 "keep",
-                "还没能确定可食份量。请补充食物和吃下的量，或点「查热量 · 手动记」。账本未变。",
+                "还没能确定可食份量。请补充食物和吃下的量，或点顶部的放大镜查热量。账本未变。",
                 audit=audit,
             )
         if multi and pred.action == "update":
@@ -799,8 +799,7 @@ class MealTurn:
                 review_input = {"context": ctx, "图文核对": PHOTO_DRAFT}
                 self.photo_text = ""
             if photos:
-                if req.photo_draft:
-                    review_input["本次上传文件数"] = len(photos)
+                review_input["本次上传文件数"] = len(photos)
                 if combine and (
                     not any(g.items for g in pred.photoGroups or [])
                     or re.search("未计入|没计入|未记|未算|没算|未包含", pred.reply)
@@ -907,7 +906,7 @@ class MealTurn:
                 ):
                     audit = "adjusted"
                     pred.reply = (
-                        "已重新计算份量和营养，请核对草稿。点开菜名下的说明可查看依据。"
+                        "已重新计算份量和营养，请核对草稿。点行尾箭头可查看依据。"
                     )
                 if estimates:
                     if audit == "passed":

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { DraftSpec } from "@/client/task-api";
 
 export type Snapshot = Omit<DraftSpec, "sample">;
@@ -15,7 +15,8 @@ export function useDraftHistory(today: string, current?: DraftSpec) {
   const empty = { window: today, past: [] };
   const [timeline, set] = useState<Timeline>(empty);
   const { past, first } = timeline.window === today ? timeline : { ...empty, first: undefined };
-  const snapshot = current && visibleDraft(current);
+  const snapshot = useMemo(() => current && visibleDraft(current), [current]);
+  const canReset = useMemo(() => !!first && JSON.stringify(first) !== JSON.stringify(snapshot), [first, snapshot]);
 
   function begin(origin?: Snapshot) {
     set({ ...empty, first: origin && visibleDraft(origin) });
@@ -35,6 +36,6 @@ export function useDraftHistory(today: string, current?: DraftSpec) {
   }
   return {
     begin, remember, undo, reset, canUndo: !!past.length,
-    canReset: !!first && JSON.stringify(first) !== JSON.stringify(snapshot),
+    canReset,
   };
 }

@@ -85,7 +85,13 @@ def paired_rows(groups, n, size):
 
 def photo_preview(pred, req, state):
     """Recover independently valid estimates, never invent a file or a portion."""
-    if not req.photo_draft or req.text or pred.hasLabel or pred.action != "update":
+    if (
+        not req.photos
+        or req.draft
+        or req.pendingEdit
+        or pred.hasLabel
+        or pred.action != "update"
+    ):
         raise ValueError("not a standalone photo draft")
     groups = pred.photoGroups or []
     try:
@@ -94,9 +100,31 @@ def photo_preview(pred, req, state):
         # A screenshot or collage may contain several panels but only one
         # uploaded file. Ignore the model's invalid associations for it.
         # With multiple files we cannot safely disambiguate them this way.
-        if len(req.photos) != 1 or not any(p.n > 1 for g in groups for p in g.photos):
+        panels = [p for g in groups for p in g.photos]
+        if (
+            len(req.photos) != 1
+            or len(panels) < 2
+            or not any(p.role in ("single", "before") for p in panels)
+        ):
             raise
+        # Only the file count may disagree. Broken row indices, duplicate
+        # numbers and a photo showing leftovers alone are not recoverable.
+        paired_rows(groups, len(panels), len(pred.foods))
         groups = []
+        if req.text:
+            # Recheck the entire meal in the caller. Isolating one row at a
+            # time would allow a weight in the caption to bind to another food.
+            return pred.model_copy(
+                update={
+                    "photoGroups": groups,
+                    "safePhotos": False,
+                    "question": None,
+                    "habit": None,
+                    "reply": "已按一张图片整理草稿，请核对各项实际吃下的份量。",
+                }
+            )
+    if not req.photo_draft or req.text:
+        raise ValueError("partial recovery requires an independent photo")
     accepted, omitted = [], []
     for row, item in enumerate(pred.foods, 1):
         # Keep the original image roles for each candidate. In particular,

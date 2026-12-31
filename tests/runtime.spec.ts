@@ -26,7 +26,6 @@ async function fits(page:Page){
 }
 async function photo(page:Page){
   const file=await page.screenshot({type:"jpeg",clip:{x:4,y:4,width:50,height:50}});
-  await by(page,"先裁剪").click();
   await page.getByLabel("选择图片").setInputFiles({name:"fixture.jpg",buffer:file,mimeType:"image/jpeg"});
   await expect(page.getByLabel("移除照片")).toBeVisible();
   await input(page).fill("刚刚这一份的餐后剩余");
@@ -165,8 +164,14 @@ test("插问后只有明确返回或核对卡片才可确认草稿",async({page}
   await send(page,"好");
   await expect(page.locator(".bite [role=alert]")).toContainText("待处理列表");
   expect(await foods(page)).toHaveLength(0);
+  await expect(input(page)).not.toBeFocused();
+  await input(page).fill("还没发出的补充");
   await waiting.locator("summary").click();
   await waiting.getByRole("button").click();
+  await expect(input(page)).toHaveValue("还没发出的补充");
+  await expect(input(page)).not.toBeFocused();
+  await expect(page.locator(".bite [role=alert]")).toHaveCount(0);
+  await expect(approve(page)).toBeVisible();
   await expect(approve(page)).toBeEnabled();
   await approve(page).click();
   await expect(ticket(page)).toHaveCount(0);
@@ -321,7 +326,8 @@ test("首页一键反馈全部对话，重试保留原编号，原图和未发�
 
 test("裁剪在本地完成，取消保留原图，发送只包含裁后图片", async({page})=>{
   await start(page,10,320);
-  await by(page,"先裁剪").click();
+  const photoPosts:string[]=[];
+  page.on("request", r => { if (r.method()==="POST" && /\/api\/(lab|v2\/turns)$/.test(r.url())) photoPosts.push(r.url()); });
   const file=await page.screenshot({type:"jpeg",clip:{x:0,y:0,width:200,height:100}});
   await page.getByLabel("选择图片").setInputFiles({name:"crop.jpg",buffer:file,mimeType:"image/jpeg"});
   const thumb=page.getByAltText("待发送");
@@ -337,6 +343,8 @@ test("裁剪在本地完成，取消保留原图，发送只包含裁后图片",
   await expect(thumb).not.toHaveAttribute("src",original!);
   await expect.poll(()=>thumb.evaluate((i:HTMLImageElement)=>i.naturalWidth/i.naturalHeight)).toBeCloseTo(0.1);
   await fits(page);
+  await page.waitForTimeout(1400);
+  expect(photoPosts).toHaveLength(0);
   // Inspect the outgoing FormData before the browser serializes file parts.
   await page.evaluate(()=>{
     const originalFetch=window.fetch;

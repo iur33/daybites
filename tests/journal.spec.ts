@@ -677,9 +677,9 @@ test("管理员自建模型配置、跨服务商换密钥防护、隐私提示�
       return route.abort();
     });
     await page.getByRole("navigation").getByText("主页",{exact:true}).click();
-    await button(page,"先裁剪").click();
     await page.getByLabel("选择图片").setInputFiles("public/guides/meal-example.png");
-    await expect(button(page,"识别照片")).toBeVisible();
+    await expect(button(page,"发送")).toBeEnabled();
+    await expect(button(page,"移除照片")).toBeVisible();
     await page.getByRole("navigation").getByText("我的",{exact:true}).click();
     await configure.click();
     await expect(key).toHaveValue("");

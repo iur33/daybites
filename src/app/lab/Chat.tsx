@@ -8,6 +8,8 @@ import { Feedback } from "./AccountOptions";
 import { ConversationFeedback } from "./ConversationFeedback";
 import { Sheet } from "@/components/ui";
 import { Composer } from "./Composer";
+import { useMessage } from "./useMessage";
+import { useChatViewport } from "./useChatViewport";
 import { usePhotoIntake, type Photo } from "./usePhotoIntake";
 import { PhotoPlacement } from "./PhotoPlacement";
 import { EditChoices } from "./EditChoices";
@@ -31,7 +33,7 @@ import { dishSample, dishCandidates, fixedProducts } from "@/lib/dishes";
 import { applyMealLabels } from "@/lib/meal-label";
 import { planTurn, routeEvent } from "@/client/turn-routing";
 import { requestId } from "@/client/request-id";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, X, Search, LoaderCircle } from "lucide-react";
 import { providerLabel, voiceLabels, type SiteServices } from "@/lib/site-model";
 import type { JournalApi } from "@/lib/contracts";
@@ -101,7 +103,7 @@ export default function Chat({
 
   const [focused, setFocused] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const dock = useRef<HTMLFieldSetElement>(null);
+  const home = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<LedgerView>(),
     [prior, setPrior] = useState<LedgerView>();
   const [ledgerRetry, retryLedger] = useState(0);
@@ -116,10 +118,12 @@ export default function Chat({
     },
   });
   const [letter, setLetter] = useState<LetterData>();
-  const turns = history.filter(t => t.day === today);
+  const turns = useMemo(() => history.filter(t => t.day === today), [history, today]);
   const [folded, setFolded] = useState(false);
+  const [showWithPhotos, setShowWithPhotos] = useState(false);
   const [draftWindow, setDraftWindow] = useState(today);
-  const [pending, setDraft] = useState<Food[]>([]), [text, setText] = useState("");
+  const [pending, setDraft] = useState<Food[]>([]);
+  const { message, hasText, setText } = useMessage();
   const [task, setBusy] = useState(""), [error, setError] = useState("");
   const [voicing,setVoicing]=useState(false);
   // The lab entry point has no account prop. Fall back to the ledger's
@@ -131,17 +135,21 @@ export default function Chat({
   const linkedPhoto = photoEnabled ? selectedPhotoTurn(turns, today, selectedPhoto) : undefined;
   useEffect(() => {
     if (!photoEnabled || !active || historical) selectPhoto(undefined);
-    if (historical || !active || !linkedPhoto || linkedPhoto.id !== reviewRequest?.id || text.trim() !== reviewRequest?.question)
+    if (!reviewRequest) return;
+    if (historical || !active || linkedPhoto?.id !== reviewRequest.id) {
       setReviewRequest(undefined);
-  }, [active, historical, photoEnabled, linkedPhoto, reviewRequest, text]);
+      return;
+    }
+    const verify = () => {
+      if (message.read().trim() !== reviewRequest.question) setReviewRequest(undefined);
+    };
+    verify();
+    return message.subscribe(verify);
+  }, [active, historical, photoEnabled, linkedPhoto, reviewRequest, message]);
   const intake = usePhotoIntake({
-    day: calendarDay, enabled: photoEnabled, error: setError,
+    enabled: photoEnabled, error: setError,
     ready: active && !historical && view?.day === today && !!loaded && !task && !voicing && !feedback,
-    selected: () => { selectPhoto(undefined); setOpenDay(""); editor.current?.blur(); },
-    recognize: () => {
-      if (feedbackDraft(text.trim()) !== undefined || editingRow || review) return;
-      void send("", { automatic: true });
-    },
+    selected: () => { selectPhoto(undefined); setOpenDay(""); setShowWithPhotos(false); editor.current?.blur(); },
   });
   const { photos, add, clear: clearPhotos, compressing } = intake;
   const [localPhoto, setLocalPhoto] = useState(false);
@@ -157,7 +165,8 @@ export default function Chat({
   useEffect(()=>{setOffers([]);setMeasure(undefined);declined.current.clear();setParked([]);setLocalPhoto(false)},[today]);
   const scoop=useRef<ScoopContext|undefined>(undefined);
   const [choices,setChoices]=useState<Map<string,string>>(new Map());
-  const candidates=draft.length ? dishCandidates(view?.dishes??[],draft,view?.products??[]) : [];
+  const candidates = useMemo(() => draft.length ? dishCandidates(view?.dishes ?? [], draft, view?.products ?? []) : [],
+    [draft, view?.dishes, view?.products]);
   const declined=useRef(new Set<string>());
   const [question,setQuestion]=useState<{title:string;options:string[]}>();
   const [inFlight,setInFlight]=useState("");
@@ -174,7 +183,8 @@ export default function Chat({
   const sample = useRef<{epoch:string;text:string;corrections?:string[];manualEdits?:string[];hasImages:boolean;corrected:boolean;usedModel:boolean} | undefined>(undefined);
   const [editingRow, setEditingRow] = useState<{ index: number; base: Food[]; window: string; lookup: boolean }>();
   const [removed, setRemoved] = useState<{ draft: Snapshot; window: string }>();
-  const draftSpec:DraftSpec|undefined=draft.length?{
+  const sharedSample = sample.current?.epoch === view?.contributionEpoch ? sample.current : undefined;
+  const draftSpec = useMemo<DraftSpec | undefined>(() => draft.length ? {
     day:draftDay,meal,foods:draft,
     choices:candidates.flatMap(({name}) => {
       const matches = draft.filter(x => normalized(x.name) === normalized(name));
@@ -182,15 +192,15 @@ export default function Chat({
       if (choice === "fix" && (matches.length !== 1 || !dishSample(matches[0]))) return [];
       return choice ? [{name, fix: choice === "fix"}] : [];
     }),
-    sample:sample.current?.epoch===view?.contributionEpoch?sample.current:undefined,
-  }:undefined;
+    sample: sharedSample,
+  } : undefined, [draft, draftDay, meal, candidates, choices, sharedSample]);
   const timeline = useDraftHistory(today, draftSpec);
   function mergeDisplay(data:TaskDisplay){
     const turn=data.exchange;
     if(turn && turn.day===today)setTurns(t=>mergeTurns(t,[turn],turn.day));
   }
   const tasks=useTaskActions({day:today,active,busy:!!busy,draft:draftSpec,progress:setBusy,error:setError,
-    editing:()=>editingRow?.window===today || !!dock.current?.querySelector(".ticket input:focus"),
+    editing:()=>editingRow?.window===today || !!home.current?.querySelector(".ticket input:focus"),
     saved:mergeDisplay,
     restore(d){
       setPendingEdit(undefined);setTransfer(undefined);setRecovered(undefined);
@@ -287,7 +297,7 @@ export default function Chat({
   }, [active, today, ledgerRetry]);
   useEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight });
-  }, [history, busy, error, draft.length, suggestion?.id, folded, tasks.selected?.version]);
+  }, [history, busy, error, draft.length, suggestion?.id, tasks.selected?.version]);
   useEffect(() => {
     if (!busy) return;
     const start = Date.now();
@@ -332,6 +342,12 @@ export default function Chat({
     if (!items.length) setQuestion(undefined);
     setDraft(items);
     if (!items.length) setDraftDay("");
+  }
+  function openPendingDraft() {
+    editor.current?.blur();
+    setOpenDay("");
+    setShowWithPhotos(true);
+    setError("");
   }
   function replayDraft(next?: Snapshot) {
     if (!next) return;
@@ -474,7 +490,7 @@ export default function Chat({
   function submitText(){
     if (voicing || compressing) return;
     if (today !== localDay()) { setError("日期已切换，输入已保留，请先核对日期。"); return; }
-    const raw=text.trim();
+    const raw = message.read().trim();
     if(busy && stop.current && raw){
       if(queued.current.join("，").length+raw.length>=800){setError("本轮补充太长，请稍后继续。");return;}
       // Match a normal send. If the user starts typing again the editor
@@ -493,7 +509,7 @@ export default function Chat({
       setReviewRequest({ id: linkedPhoto.id, question: raw });
       return;
     }
-    void send(raw);
+    void send(raw, { attachments: photos });
   }
   useEffect(()=>{
     if(busy||!queuedCount||!queued.current.length||!active)return;
@@ -507,9 +523,11 @@ export default function Chat({
     void send(extra.join("，"), { extras: extra });
   },[busy,queuedCount,active]);
   async function send(raw: string, options: {
-    shortcut?: boolean; extras?: string[]; automatic?: boolean; reviewId?: string;
+    shortcut?: boolean; extras?: string[]; attachments?: Photo[]; reviewId?: string;
   } = {}) {
-    const { shortcut, extras, automatic, reviewId: lookup } = options;
+    const { shortcut, extras, reviewId: lookup } = options;
+    // Only an explicit composer submit can attach its current local selection.
+    if (photos.length && (!photoEnabled || options.attachments !== photos)) return;
     const now = new Date();
     const current = localDay(now);
     if (current !== today) {
@@ -518,8 +536,9 @@ export default function Chat({
     }
     if (lookup && (lookup !== linkedPhoto?.id || !hosted || photos.length)) return;
     if (voicing || !view || !loaded || busy || (!raw && !photos.length)) return;
-    if (photos.length && !photoEnabled) return;
-    if (photos.length) intake.pause();
+    // This includes quick replies handled before a network request. Do not
+    // steal focus when a queued addition runs behind a newer message.
+    if (!extras) editor.current?.blur();
     const photoDraft = !!photos.length && !raw;
     const plan = planTurn(raw, tasks, draft, view.entries);
     const { routed, contextual, consult, summaryRequest, copyRequest } = plan;
@@ -552,12 +571,10 @@ export default function Chat({
     }
     const report = !shortcut ? feedbackDraft(raw) : undefined;
     if (report !== undefined) {
-      editor.current?.blur();
       setFeedback({body:report,fromChat:true});
       return;
     }
     setOpenDay("");
-    if(!extras && !automatic) {editor.current?.blur();setFocused(false);}
     if (!photos.length && /^(?:撤销|撤回|回退)(?:上一步|上一笔|刚才的记录)?[。！!]*$/.test(raw)) {
       setText("");
       setError("");
@@ -783,7 +800,7 @@ export default function Chat({
         processing=true;
         setQuestion(undefined);
         setInFlight(ask||"照片");
-        if(!extras&&!shortcut&&!automatic)setText("");
+        if (!extras && !shortcut) setText("");
         setBusy(photos.length || lookup ? "正在看图" : consult ? "正在分析饮食" : "正在估算");
         const form = new FormData();
         form.set("text", completePhoto
@@ -1006,201 +1023,17 @@ export default function Chat({
     if (!active) {
       setOpenDay("");
       setFocused(false);
-      return;
     }
-    const viewport = window.visualViewport;
-    const home = dock.current?.closest<HTMLElement>(".bite");
-    if (!home || !viewport) return;
-    let motion: Animation | undefined;
-    const composer = dock.current?.querySelector(".composer");
-    let layers: Animation[] = [];
-    function stopMotion() {
-      motion?.cancel();
-      motion = undefined;
-      layers.forEach(layer => layer.cancel());
-      layers = [];
-      home?.classList.remove("keyboard-closing", "gliding");
-    }
-    const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-    let height = viewport.height;
-    let top = viewport.offsetTop;
-    let lastChange = -Infinity;
-    // In standalone iOS both viewport heights can shrink together.
-    let restingHeight = window.innerHeight;
-    let restingWidth = window.innerWidth;
-    let settling = 0;
-    function afterBlur() {
-      clearTimeout(settling);
-      settling = window.setTimeout(() => {
-        settling = 0;
-        resize();
-      }, 350);
-    }
-    const notice = dock.current?.querySelector<HTMLElement>(":scope > small");
-    function applyViewport() {
-      if (!home) return;
-      const covered = Math.max(0, Math.max(restingHeight, window.innerHeight) - height);
-      const keyboard = covered > 80;
-      if (keyboard && !home.classList.contains("keyboard") && notice) {
-        const space = notice.offsetHeight + parseFloat(getComputedStyle(notice).marginTop);
-        home.style.setProperty("--notice-height", space + "px");
-      }
-      home.style.setProperty("--covered", covered + "px");
-      home.style.height = height + "px";
-      home.style.top = top + "px";
-      home.classList.toggle("keyboard", keyboard);
-    }
-    function resize() {
-      if (!viewport || !home || viewport.scale !== 1) return;
-      const rotated = restingWidth !== window.innerWidth;
-      const editing = settling || home.querySelector("textarea:focus, input:focus");
-      if (rotated || !editing) {
-        restingWidth = window.innerWidth;
-        restingHeight = window.innerHeight;
-      }
-      // WebKit can publish the final keyboard geometry before the native pan
-      // has started. Interpolate a single jump, follow continuous updates directly.
-      const jump = Math.max(Math.abs(height - viewport.height), Math.abs(top - viewport.offsetTop));
-      if (!jump && !rotated) {
-        // A blur may reset the resting height without another viewport event.
-        if (!editing && home.classList.contains("keyboard")) applyViewport();
-        return;
-      }
-      const now = performance.now();
-      const animate = !!editing && !rotated && jump > 140 && now - lastChange >= 80 && !reduceMotion.matches;
-      lastChange = now;
-      const from = animate && composer ? composer.getBoundingClientRect().bottom : null;
-      const fromTop = animate ? home.getBoundingClientRect().top : 0;
-      // For the unscrolled welcome screen, move independent layers rather
-      // than resizing the full layout for every keyboard animation frame.
-      const keyboardChanged = home.classList.contains("keyboard") !==
-        (Math.max(restingHeight, window.innerHeight) - viewport.height > 80);
-      const intro = animate && keyboardChanged && Math.min(height, viewport.height) >= 420 &&
-        !home.querySelector(".ticket, .thumbs, .today-panel:not([inert])") &&
-        !editor.current?.value && !stream?.scrollTop ? stream?.querySelector(".intro h1") : null;
-      const introTop = intro?.getBoundingClientRect().top;
-      stopMotion();
-      if (intro) home.classList.add("gliding");
-      height = viewport.height;
-      top = viewport.offsetTop;
-      applyViewport();
-      if (from === null || !composer) return;
-
-      // Measure the two dock positions once. The browser interpolates the
-      // available height; no JS frame loop or repeated footer measurement.
-      const shift = fromTop - top;
-      const delta = from - composer.getBoundingClientRect().bottom - shift;
-      if (delta < 0 && !home.classList.contains("keyboard")) home.classList.add("keyboard-closing");
-      const timing = { duration: 240, easing: delta > 0 ? "cubic-bezier(.2,.75,.25,1)" : "ease-in-out" };
-      const translate = (el: Element, y: number) => el.animate([
-        { transform: "translateY(" + y + "px)" }, { transform: "translateY(0)" },
-      ], timing);
-      if (intro && introTop != null && stream && dock.current) {
-        const offset = introTop - intro.getBoundingClientRect().top - shift;
-        layers = [translate(dock.current, delta), translate(stream, offset)];
-        motion = translate(home, shift);
-      } else {
-        motion = home.animate([
-          { height: height + delta + "px", transform: "translateY(" + shift + "px)" },
-          { height: height + "px", transform: "translateY(0)" },
-        ], timing);
-      }
-      motion.onfinish = () => {
-        stopMotion();
-        followLatest();
-      };
-    }
-    function outside(event: PointerEvent) {
-      if (!dock.current?.contains(event.target as Node)) {
-        if (document.activeElement === editor.current) editor.current?.blur();
-      }
-    }
-    // Give a short empty screen a little spring without scrolling the document.
-    const stream = list.current;
-    let startY: number | undefined;
-    function startDrag(e: TouchEvent) {
-      if (
-        !stream ||
-        stream.scrollHeight > stream.clientHeight ||
-        e.touches.length !== 1 ||
-        !stream.querySelector(".intro")
-      )
-        return;
-      startY = e.touches[0].clientY;
-      stream.style.transition = "none";
-    }
-    function moveDrag(e: TouchEvent) {
-      if (!stream || startY === undefined || e.touches.length !== 1) return;
-      const dy = e.touches[0].clientY - startY;
-      stream.style.transform = "translateY(" + 24 * Math.tanh(dy / 120) + "px)";
-    }
-    function endDrag() {
-      startY = undefined;
-      if (!stream) return;
-      stream.style.transition = "transform 240ms ease-out";
-      stream.style.transform = "";
-    }
-    stream?.addEventListener("touchstart", startDrag, { passive: true });
-    stream?.addEventListener("touchmove", moveDrag, { passive: true });
-    stream?.addEventListener("touchend", endDrag);
-    stream?.addEventListener("touchcancel", endDrag);
-    // Follow the latest message through keyboard and composer resizes, unless reading above.
-    let pinned = true;
-    let lastStreamHeight = stream?.clientHeight;
-    function trackScroll() {
-      // A resize can fire scroll before ResizeObserver delivers the new size.
-      if (!motion && stream && stream.clientHeight === lastStreamHeight)
-        pinned = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 12;
-    }
-    function followLatest() {
-      if (!stream || stream.firstElementChild?.classList.contains("intro")) return;
-      lastStreamHeight = stream.clientHeight;
-      if (pinned) stream.scrollTop = stream.scrollHeight;
-    }
-    const follow = new ResizeObserver(followLatest);
-    if (stream) {
-      trackScroll();
-      stream.addEventListener("scroll", trackScroll);
-      follow.observe(stream);
-    }
-    applyViewport();
-    home.addEventListener("focusout", afterBlur);
-    window.addEventListener("resize", resize);
-    viewport.addEventListener("resize", resize);
-    viewport.addEventListener("scroll", resize);
-    document.addEventListener("pointerdown", outside);
-    return () => {
-      stopMotion();
-      clearTimeout(settling);
-      home.removeEventListener("focusout", afterBlur);
-      window.removeEventListener("resize", resize);
-      follow.disconnect();
-      stream?.removeEventListener("scroll", trackScroll);
-      home.classList.remove("keyboard", "keyboard-closing");
-      endDrag();
-      stream?.removeEventListener("touchstart", startDrag);
-      stream?.removeEventListener("touchmove", moveDrag);
-      stream?.removeEventListener("touchend", endDrag);
-      stream?.removeEventListener("touchcancel", endDrag);
-      viewport.removeEventListener("resize", resize);
-      viewport.removeEventListener("scroll", resize);
-      document.removeEventListener("pointerdown", outside);
-    };
   }, [active]);
-  function fitEditor() {
-    const el = editor.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = !el.value && draft.length && !focused ? "30px" : Math.min(116, el.scrollHeight) + "px";
-  }
-  useLayoutEffect(fitEditor, [text, focused, active, compressing, photos.length, voicing, draft.length]);
-  const expanded =
-    focused || compressing || (voicing && !!text) || photos.length > 0 || text.includes("\n") || text.length > 12;
+  useChatViewport(active, home, editor, list);
   const groups = meals.map(m => ({ ...m, items: draft.filter(f => (f.mealHint ?? meal) === m.id) }))
     .filter(g => g.items.length);
   const matchingView = draftDay === view?.day ? view : draftDay === prior?.day ? prior : undefined;
-  const duplicates = draft.length ? checkMeal(matchingView?.entries ?? [], draftDay, meal,
-    draft.map(food => ({ food, entryId: null }))) : [];
+  const duplicates = useMemo(() => draft.length ? checkMeal(matchingView?.entries ?? [], draftDay, meal,
+    draft.map(food => ({ food, entryId: null }))) : [], [draft, draftDay, meal, matchingView?.entries]);
+  const collapsed = folded || focused || (!!photos.length && !showWithPhotos);
+  const draftBusy = !!busy || !!queuedCount || view?.day !== today || !loaded;
+  const manual = !historical && !draft.length && !edit && !tasks.activeEdit && !photos.length && !voicing && !inFlight;
   return (
     <>
     {active && reviewRequest && linkedPhoto?.id === reviewRequest.id &&
@@ -1240,7 +1073,7 @@ export default function Chat({
           append("移除疑似重复项", remaining.length ? "其他菜品仍待确认。" : "已清空草稿，原记录未改动。", remaining);
         }} />}
     <div
-      className="bite"
+      ref={home} className="bite"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -1249,21 +1082,55 @@ export default function Chat({
       }}
     >
       <header>
-        <img src="/art/mark.svg" alt="" width="36" />
+        <img src="/art/mark.svg" alt="" width="27" height="27" />
         <b>食迹</b>
         {!hosted && <span>对话测试版</span>}
+        <div className="chat-tools">
+        {manual && <button type="button" aria-label="查热量 · 手动记" title="查热量 · 手动记"
+          aria-haspopup="dialog" disabled={!!busy || !!queuedCount || !view || !loaded}
+          onClick={() => openFood(-1)}><Search size={18} /><span>查热量</span></button>}
         <HelpDialog />
         {!historical && (hosted ? <ConversationFeedback key={today} day={today} turns={turns}
           disabled={!loaded || !!busy || voicing || sendingFeedback} /> :
           <button type="button" className="chat-feedback" aria-haspopup="dialog" disabled={!!busy}
             onClick={() => setFeedback({body:"",fromChat:false})}>反馈</button>)}
+        </div>
       </header>
-      {historical ? <div className="review-window">
+      {historical && <div className="review-window">
         <span role="status">正在核对 {today} 的餐次</span>
         <button type="button" className="secondary compact"
           disabled={!canLeave}
           onClick={() => openWindow(calendarDay)}>进入今天</button>
-      </div> : <section className="today-bar">
+      </div>}
+      {draftSpec && <DraftEditor draft={draftSpec} today={today} historical={historical} duplicates={duplicates} candidates={candidates}
+        busy={draftBusy} ready={!tasks.managing || tasks.ready} folded={collapsed}
+        placement={(tasks.selected?.result.display?.photoDraft || localPhoto) &&
+        <PhotoPlacement key={tasks.selected?.taskId ?? "local"} pending={tasks.others}
+          entries={[...recorded(view), ...recorded(prior)]} count={draft.length}
+          duplicate={!!duplicates.length || !!tasks.selected?.result.display?.photoSeen}
+          busy={draftBusy || tasks.syncing}
+          merge={tasks.merge} assign={(day, target) => {
+            setDraftDay(day);
+            setMeal(target);
+            change(draft.map(f => f.mealHint ? { ...f, mealHint: target } : f));
+          }} />}
+        toggle={() => {
+            editor.current?.blur();
+            setOpenDay("");
+            setShowWithPhotos(collapsed);
+            setFolded(!collapsed);
+          }}
+        undo={timeline.canUndo ? () => replayDraft(timeline.undo()) : undefined}
+        reset={timeline.canReset ? () => replayDraft(timeline.reset()) : undefined}
+        edit={openFood} update={editFoods} choice={(name, value) => {
+          timeline.remember();
+          setChoices(new Map(choices).set(name, value));
+          id.current = requestId();
+        }} date={chooseDay} assign={selected => {
+          sample.current?.manualEdits?.push("整餐改为" + mealName(selected));
+          reassignDraft(selected);
+        }} discard={abandon} save={() => void save()} />}
+      {!historical && <section className="today-bar">
         <button className="today-toggle" aria-expanded={detailsOpen} aria-controls="today-breakdown"
           disabled={!!busy || view?.day !== today} onClick={() => setOpenDay(detailsOpen ? "" : today)}>
           <span className="goal-heading">
@@ -1294,7 +1161,7 @@ export default function Chat({
             ) : <p>拍张照，或说说吃了什么、吃了多少。</p>}
             <details><summary>常用问题</summary>
               {quickQuestions(view,prior).map(question => (
-                <button key={question} disabled={!!busy || !view}
+                <button key={question} disabled={!!busy || !view || !!photos.length}
                   onClick={() => void send(question, { shortcut: true })}>
                   {question}
                 </button>
@@ -1310,7 +1177,7 @@ export default function Chat({
             </p>}
             <div>{replyText(t.answer)}
               {!historical && i === turns.length - 1 && missingPhotoFood(t) &&
-                <button type="button" className="secondary compact fill-photo" disabled={!!busy || !!photos.length || !!text}
+                <button type="button" className="secondary compact fill-photo" disabled={!!busy || !!photos.length || hasText}
                   onClick={() => void send("补齐图中食物")}>补齐图中食物</button>}
               {t.photoText && <details className="photo-reading">
                 <summary>{t.photoCount ? "查看照片解析" : "查看原图复查结果"}</summary>
@@ -1327,6 +1194,7 @@ export default function Chat({
           <summary>本页另有 {parked.length} 份草稿</summary>
           {parked.map((d, i) => <button type="button" key={i} className="secondary compact" disabled={!!busy}
             onClick={() => {
+              openPendingDraft();
               const rest = parked.filter(p => p !== d);
               setParked(draftSpec ? [visibleDraft(draftSpec), ...rest] : rest);
               sample.current = undefined;
@@ -1335,7 +1203,10 @@ export default function Chat({
             }}>{d.foods.map(f => f.name).join("、")}</button>)}
         </details>}
         <ProposalCard display={tasks.activeEdit} pending={tasks.others} ready={tasks.ready} busy={!!busy||!!queuedCount||tasks.syncing}
-          onConfirm={()=>void commitTask()} onCancel={()=>void discardTask()} onResume={tasks.resume}
+          onConfirm={()=>void commitTask()} onCancel={()=>void discardTask()} onResume={task => {
+            openPendingDraft();
+            tasks.resume(task);
+          }}
           interrupted={tasks.selected?.status==="interrupted" || tasks.selected?.status==="conflict"}/>
         {!historical && <>
         {edit && !tasks.activeEdit && <aside className="library-question day-change">
@@ -1349,13 +1220,13 @@ export default function Chat({
               onClick={() => applyEdit("确认修改")}>{edit.change.revision.op==="delete" ? "确认删除" : "确认修改"}</button>
           </div>
         </aside>}
-        {measure && !edit && !busy && !photos.length && !text && <aside className="library-question">
+        {measure && !edit && !busy && !photos.length && !hasText && <aside className="library-question">
           <b>要为「{measure.name}」保存 {measure.scoops} 勺 = {measure.grams} 克吗？</b>
           <p>{priorMeasure ? "将替换原换算 "+priorMeasure.scoops+" 勺 = "+priorMeasure.grams+" 克。" : "仅用于这款食品，不加入习惯表。"}</p>
           <div className="row"><button className="secondary compact" onClick={()=>answerMeasure(false)}>不用</button>
           <button className="primary compact" onClick={()=>answerMeasure(true)}>保存换算</button></div>
         </aside>}
-        {!measure && habitOffer && !edit && !busy && !photos.length && !text && <aside className="library-question">
+        {!measure && habitOffer && !edit && !busy && !photos.length && !hasText && <aside className="library-question">
           <b>要把「{habitOffer}」加入习惯表吗？</b>
           <p>只影响以后的估算，这餐的记录不变。</p>
           <div className="row">
@@ -1363,7 +1234,7 @@ export default function Chat({
             <button className="primary compact" onClick={()=>answerHabit(true)}>记住习惯</button>
           </div>
         </aside>}
-        {!edit && !measure && !habitOffer && !busy && !text && suggestion && (
+        {!edit && !measure && !habitOffer && !busy && !hasText && suggestion && (
           <aside className="library-question">
             <b>要把「{suggestion.name}」加入营养库吗？</b>
             <p>每 {suggestion.basis.amount} {suggestion.basis.unit}
@@ -1376,9 +1247,9 @@ export default function Chat({
             </div>
           </aside>
         )}
-        {!!draft.length && question && !busy && !queuedCount && !text && !photos.length && <section className="clarify"><b>{question.title}</b><div className="quick-actions">
+        {!!draft.length && question && !busy && !queuedCount && !hasText && !photos.length && <section className="clarify"><b>{question.title}</b><div className="quick-actions">
           {question.options.map(q=><button key={q} onClick={()=>void send("补充这餐："+q)}>{q}</button>)}</div></section>}
-        {!busy && !queuedCount && !text && !photos.length && !voicing && !linkedPhoto &&
+        {!busy && !queuedCount && !hasText && !photos.length && !voicing && !linkedPhoto &&
           <EditChoices task={tasks.selected} choose={answer => void send(answer)} />}
         </>}
         {recentUpdate && <p role="status">{recentUpdate}</p>}
@@ -1407,74 +1278,30 @@ export default function Chat({
       </div>
       <fieldset
         disabled={(!!task && !inFlight) || view?.day !== today || !loaded}
-        ref={dock}
-        className={expanded ? "dock expanded" : "dock"}
+        className="dock"
       >
-        {draftSpec && !focused && !folded && !photos.length &&
-          (tasks.selected?.result.display?.photoDraft || localPhoto) &&
-          <PhotoPlacement key={tasks.selected?.taskId ?? "local"} pending={tasks.others}
-            entries={[...recorded(view), ...recorded(prior)]} count={draft.length}
-            duplicate={!!duplicates.length || !!tasks.selected?.result.display?.photoSeen}
-            busy={!!busy || tasks.syncing || !!queuedCount}
-            merge={tasks.merge} assign={(day, target) => {
-              setDraftDay(day);
-              setMeal(target);
-              change(draft.map(f => f.mealHint ? { ...f, mealHint: target } : f));
-            }} />}
-        {draftSpec && <DraftEditor draft={draftSpec} today={today} historical={historical} duplicates={duplicates} candidates={candidates}
-          busy={!!busy || !!queuedCount} ready={!tasks.managing || tasks.ready} folded={folded || focused}
-          toggle={() => { editor.current?.blur(); setFolded(!(folded || focused)); }}
-          undo={timeline.canUndo ? () => replayDraft(timeline.undo()) : undefined}
-          reset={timeline.canReset ? () => replayDraft(timeline.reset()) : undefined}
-          edit={openFood} update={editFoods} choice={(name, value) => {
-            timeline.remember();
-            setChoices(new Map(choices).set(name, value));
-            id.current = requestId();
-          }} date={chooseDay} assign={selected => {
-            sample.current?.manualEdits?.push("整餐改为" + mealName(selected));
-            reassignDraft(selected);
-          }} discard={abandon} save={() => void save()} />}
         {!historical && <>
-        {!draft.length && !edit && !tasks.activeEdit && !focused && !photos.length && !voicing && !inFlight &&
+        {manual && !focused && (tasks.previousPending || removed?.window === today) &&
           <div className="food-shortcuts">
             {tasks.previousPending && <button type="button" disabled={!canLeave}
               onClick={() => openWindow(offsetDay(calendarDay, -1))}>查看昨日待办</button>}
             {removed?.window === today && <button type="button" onClick={() => replayDraft(removed.draft)}>撤销移除</button>}
-            <button type="button" aria-haspopup="dialog" disabled={!!busy || !!queuedCount}
-              onClick={() => openFood(-1)}><Search size={14} />查热量 · 手动记</button>
           </div>}
         {linkedPhoto && !photos.length && <button type="button" className="photo-linked" onClick={() => selectPhoto(undefined)}
           aria-label="取消引用原图">待选择是否复查 · {linkedPhoto.ask.slice(0, 26)} <X size={14} /></button>}
-        {photoEnabled && !voicing && <div id="photo-notice" className="photo-notice">
-          {photos.length ? <>
-            <span role="status">{inFlight ? "正在识别照片，草稿待确认" :
-              intake.paused ? "自动上传已暂停 · 可裁剪" : "即将上传识别 · 文字暂不发送"}</span>
-            {!busy && (intake.paused ?
-              <button type="button" onClick={() => void send("", { automatic: true })}>识别照片</button> :
-              <button type="button" onClick={intake.pause}>暂停上传</button>)}
-          </> : <>
-            <span>{intake.cropFirst ? "选图后先在本机预览" : "选图自动上传识别 · 确认后入账"}</span>
-            <button type="button" aria-pressed={intake.cropFirst} disabled={!!busy}
-              onClick={() => intake.setCropFirst(!intake.cropFirst)}>
-              {intake.cropFirst ? "恢复自动识别" : "先裁剪"}
-            </button>
-          </>}
-        </div>}
         <Composer day={today} editor={editor} photos={photos} add={add}
           onCrop={intake.replace} onRemove={photo=>intake.replace(photo)}
-          pausePhotos={intake.pause} photoEnabled={photoEnabled}
-          text={text} setText={setText} submitText={submitText} setError={setError}
+          photoEnabled={photoEnabled}
+          message={message} submitText={submitText} setError={setError}
           voicing={voicing} setVoicing={setVoicing} voiceEnabled={active && !!view && !queuedCount && voice.length > 0}
           voiceHint={voice.length ? undefined : "本站未启用语音输入，请使用文字或照片"}
           focused={focused} setFocused={setFocused} closeDetails={()=>setOpenDay("")}
           busy={!!busy} compressing={compressing} inFlight={!!inFlight}
-          hasDraft={!!draft.length} editing={!!edit||!!tasks.activeEdit} hasRecords={!!recorded(view).length}/>
-        <small>
-          {voicing ? "最长 60 秒 · 由 " + voice.join(" 或 ") + " 转写"
-            : photos.length && hosted ? "照片随当天对话保留 24 小时"
+          hasDraft={!!draft.length} editing={!!edit||!!tasks.activeEdit} hasRecords={!!recorded(view).length}
+          disclosure={voicing ? "最长 60 秒 · 由 " + voice.join(" 或 ") + " 转写"
+            : photos.length && hosted ? "发送后保留照片 24 小时"
             : provider === null ? "本站暂未启用模型识别"
-            : `图文与相关记录由 ${providerLabel(provider)} 分析`}
-        </small>
+            : providerLabel(provider) + " 分析图文与相关记录"} />
         </>}
       </fieldset>
     </div>

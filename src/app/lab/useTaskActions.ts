@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   TaskApi, TaskError, running, type Capabilities, type DraftSpec, type RuntimeTask,
   type Shown, type TaskDisplay,
@@ -53,7 +53,7 @@ export function useTaskActions(props:Props) {
   const activateNext=useRef(false);
   const chain=useRef<Promise<unknown>>(Promise.resolve());
   const [persisted,setPersisted]=useState("");
-  const visibleKey=signature(draft);
+  const visibleKey = useMemo(() => signature(draft), [draft]);
   const [failure,failed]=useState<{key:string;conflict:boolean;message:string}>();
   const [attempt,retry]=useState(0);
   function syncError(e:unknown,key:string) {

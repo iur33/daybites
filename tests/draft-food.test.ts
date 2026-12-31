@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { asManual, blankFood, changeUnit, portionFor, replaceServing, resizeFood, validServing } from "../src/lib/draft-food";
+import { asManual, blankFood, changeUnit, portionFor, replaceServing, resizeFood, stepServing, validServing } from "../src/lib/draft-food";
 import { emptyNutrition, type Food } from "../src/lib/journal";
 
 const nutrition = { ...emptyNutrition, kcal: 283.4, fat: 15.7 };
@@ -66,4 +66,22 @@ test("旧手动草稿换做法保留备注，换菜或旧的自动估算不继�
   assert.equal(replaceServing(old, { ...next, name: "热牛奶" }).note, next.note);
   assert.equal(replaceServing({ ...serving, note: "旧估算" }, next).note, next.note);
   assert.equal(replaceServing({ ...serving, noteEdited: true, note: "" }, next).note, "");
+});
+
+test("步进保留小数和原始营养依据，饮品按毫升，计件食物按原单位", () => {
+  const decimal = resizeFood(serving, 135.5);
+  const up = stepServing(decimal, decimal.amount, 1)!;
+  assert.equal(up.amount, 145.5);
+  assert.deepEqual(up.basis, serving.basis);
+  assert.equal(up.nutrition.protein, null);
+  assert.deepEqual(stepServing(up, up.amount, -1)?.nutrition, decimal.nutrition);
+  assert.equal(stepServing({ ...blankFood("饮品"), unit: "mL", amount: 110 }, 110, -1)?.amount, 100);
+  assert.equal(stepServing({ ...blankFood("面包"), unit: "片", amount: 1.5 }, 1.5, 1)?.amount, 2.5);
+  for (const current of [10, 3.5, null, 0, -1, NaN]) assert.equal(stepServing(serving, current, -1), undefined);
+  // Check the amount and nutrient caps independently. Scaling this particular
+  // recipe to 50 kg already exceeds the 100,000 kcal limit.
+  assert.equal(stepServing(serving, 49990, 1), undefined);
+  const lowEnergy = { ...blankFood("青菜"), amount: 100, nutrition: { ...emptyNutrition, kcal: 22 } };
+  assert.equal(stepServing(lowEnergy, 49991, 1), undefined);
+  assert.equal(stepServing(lowEnergy, 49990, 1)?.amount, 50000);
 });

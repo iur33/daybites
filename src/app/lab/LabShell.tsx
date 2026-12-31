@@ -437,6 +437,7 @@ function Workspace({ hosted, api, account }: { hosted: boolean; api: JournalApi;
           <a
             key={key}
             href={"#" + key}
+            title={label} aria-label={label}
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
               e.preventDefault();
@@ -448,8 +449,8 @@ function Workspace({ hosted, api, account }: { hosted: boolean; api: JournalApi;
             }}
             aria-current={tab === key ? "page" : undefined}
           >
-            <Icon size={23} strokeWidth={2.25} aria-hidden />
-            {label}
+            <Icon size={24} strokeWidth={2.15} aria-hidden />
+            <span>{label}</span>
           </a>
         ))}
       </nav>

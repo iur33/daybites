@@ -4,7 +4,7 @@ import { localDay } from "../src/lib/meal-date";
 
 const by = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 const input = (page: Page) => page.getByLabel("记餐输入框");
-const ticket = (page: Page) => page.locator(".dock .ticket");
+const ticket = (page: Page) => page.locator(".bite > .ticket");
 const confirm = (page: Page) => ticket(page).locator(".confirm");
 const dialog = (page: Page) => page.getByRole("dialog");
 const rows = (page: Page) => ticket(page).locator(".draft-items .item");
@@ -15,6 +15,11 @@ async function choosePhoto(page: Page, count = 1) {
     Array.from({length:count}, (_, i) => ({ name:"meal"+i+".jpg", mimeType:"image/jpeg", buffer })),
   );
   await expect(page.getByLabel("移除照片").first()).toBeVisible();
+}
+
+async function revealRow(page: Page, index: number) {
+  const details = rows(page).nth(index).locator(".basis");
+  if (await details.getAttribute("open") === null) await details.locator("summary").click();
 }
 
 function uploads(page: Page) {
@@ -126,6 +131,7 @@ test("离线草稿 · 从查库到加油扣骨，撤销、刷新、重置和确�
   await by(page,"重置").click();
   await expect(weight).toHaveValue("135");
   expect(await entries(page)).toHaveLength(0);
+  await revealRow(page, 0);
   await page.getByLabel("烤鸡腿（带皮）要加入菜名词表吗？").selectOption("fix");
   await confirm(page).click();
   await expect(ticket(page)).toHaveCount(0);
@@ -172,6 +178,7 @@ test("旧图复查 · 选择后可退出、只发文字、单次授权或撤回"
   test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
   await begin(page, 33, 320);
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   await page.reload();
   const link = by(page, "引用原图追问");
@@ -213,6 +220,7 @@ test("照片草稿 · 手改后追问带上最新版，刷新重置不再识图"
   const file = await page.screenshot({ type:"jpeg", clip:{x:4,y:4,width:50,height:50} });
   await page.getByLabel("选择图片").setInputFiles({ name:"fixture.jpg", buffer:file, mimeType:"image/jpeg" });
   await expect(page.getByLabel("移除照片")).toBeVisible();
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   expect(turns).toBe(1);
   await expect(confirm(page)).toBeEnabled();
@@ -243,6 +251,7 @@ test("照片草稿 · 一句里既改份量又加菜，没提到的手改项不�
   test.skip(!process.env.DAYBITES_TEST_POLICY?.endsWith(".routing"), "当前策略启用逐行修正");
   await begin(page, 32, 390);
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(confirm(page)).toBeEnabled();
   const grams = page.getByLabel("去皮烤鸡腿克重");
   await grams.fill("117");
@@ -261,30 +270,36 @@ test("照片草稿 · 一句里既改份量又加菜，没提到的手改项不�
   expect(await entries(page)).toEqual([]);
 });
 
-test("选图预填 · 多选补选、移除与未发送文字互不干扰", async ({ page }) => {
+test("发图记餐 · 多选补选和移除等待发送，图文只有一次请求", async ({ page }) => {
   await begin(page, 24, 320);
   const posts = uploads(page);
   await watchPhotos(page);
-  const unsent = "留在输入框里的备注";
-  await expect(page.locator("#photo-notice")).toContainText("自动上传");
+  const unsent = "备注是两张图里的餐食";
+  await expect(page.locator("#photo-notice")).toHaveCount(0);
   await input(page).fill(unsent);
   await choosePhoto(page, 2);
   await choosePhoto(page);
   await expect(page.getByLabel("移除照片")).toHaveCount(3);
   await page.getByLabel("移除照片").nth(1).click();
+  await expect(page.locator("#photo-notice")).toContainText("发送后识别");
+  await page.waitForTimeout(1450);
+  await expect(input(page)).toHaveValue(unsent);
+  await expect(rows(page)).toHaveCount(0);
+  expect(posts).toHaveLength(0);
+  await fits(page);
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(confirm(page)).toBeEnabled();
-  await expect(input(page)).toHaveValue(unsent);
+  await expect(input(page)).toHaveValue("");
   await expect(page.getByRole("button", {name:"查看第 2 张照片"})).toBeVisible();
   await fits(page);
   expect(posts).toHaveLength(1);
   const batch = await page.evaluate(() => JSON.parse(document.body.dataset.selectedBatch!));
-  expect(batch).toMatchObject({photos:2, text:"", ask:"", newMeal:"1", previous:false, draft:"[]", history:false});
-  expect(posts[0]).not.toContain(unsent);
+  expect(batch).toMatchObject({photos:2, text:unsent, ask:unsent, previous:false, draft:"[]"});
   expect(await entries(page)).toEqual([]);
 });
 
-test("选图预填 · 再次选图保留手改草稿，用户选择合并后只入账一次", async ({ page }) => {
+test("发图记餐 · 再次选图保留手改草稿，用户选择合并后只入账一次", async ({ page }) => {
   await begin(page, 25, 390);
   const posts = uploads(page);
   await watchPhotos(page);
@@ -295,6 +310,7 @@ test("选图预填 · 再次选图保留手改草稿，用户选择合并后只�
   await old.fill("193");
   await old.blur();
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(page.getByLabel("去皮烤鸡腿克重")).toBeVisible();
   await expect(old).toHaveCount(0);
   expect(posts).toHaveLength(2);
@@ -318,7 +334,7 @@ test("选图预填 · 再次选图保留手改草稿，用户选择合并后只�
   expect(saved.map((f: {meal:string}) => f.meal)).toEqual(["dinner","dinner","dinner"]);
 });
 
-test("选图预填 · 旧账不拦截新图，补记餐次不改旧账", async ({ page }) => {
+test("发图记餐 · 旧账不拦截新图，补记餐次不改旧账", async ({ page }) => {
   await begin(page, 26, 360);
   await input(page).fill("早餐双椒鸡捞面");
   await by(page,"发送").click();
@@ -327,6 +343,7 @@ test("选图预填 · 旧账不拦截新图，补记餐次不改旧账", async (
   await expect(ticket(page)).toHaveCount(0);
   const before = await entries(page);
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(page.getByLabel("修改预览")).toHaveCount(0);
   await expect(by(page, "作为新的一餐")).toBeVisible();
@@ -341,27 +358,34 @@ test("选图预填 · 旧账不拦截新图，补记餐次不改旧账", async (
   expect(await entries(page)).toEqual(before);
 });
 
-test("选图预填 · 本地裁剪模式、移除、手动恢复均不重复上传", async ({ page }) => {
+test("发图记餐 · 切换页面、移除和停留不上传，按回车只提交一次", async ({ page }) => {
   await begin(page, 27, 390);
   const posts = uploads(page);
-  await by(page, "先裁剪").click();
+
   await choosePhoto(page);
-  await expect(by(page, "识别照片")).toBeVisible();
-  // Cross the auto-upload window in local-only mode, then remove it.
+  await expect(by(page, "发送")).toBeVisible();
+  await page.getByRole("link", { name: "账本", exact: true }).click();
   await page.waitForTimeout(1450);
+  await page.getByRole("link", { name: "主页", exact: true }).click();
   await page.getByLabel("移除照片").click();
   expect(posts).toHaveLength(0);
-  await by(page, "恢复自动识别").click();
+
   await choosePhoto(page);
-  await by(page,"暂停上传").click();
+  const field = input(page);
+  await field.focus();
+  // Enter can confirm a Chinese input candidate. It must not send the photo.
+  await field.dispatchEvent("keydown", { key:"Enter", isComposing:true, bubbles:true });
+  await field.dispatchEvent("keydown", { key:"Enter", keyCode:229, bubbles:true });
+  await field.press("Shift+Enter");
+  await expect(field).toHaveValue("\n");
   await page.waitForTimeout(1450);
   expect(posts).toHaveLength(0);
-  await by(page, "识别照片").click();
+  await field.press("Enter");
   await expect(rows(page)).toHaveCount(2);
   expect(posts).toHaveLength(1);
 });
 
-test("选图预填 · 识别失败只保留本机预览和输入，用户可重试", async ({ page }) => {
+test("发图记餐 · 识别失败只保留本机预览和输入，用户可重试", async ({ page }) => {
   await begin(page, 28, 390);
   const posts = uploads(page);
   await page.route("**/api/v2/turns", route => route.fulfill({
@@ -369,18 +393,19 @@ test("选图预填 · 识别失败只保留本机预览和输入，用户可重�
   }), {times: 1});
   await input(page).fill("保留这段未发送的文字");
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(page.locator(".stream").getByRole("alert")).toContainText("识别服务稍后可用");
   await page.waitForTimeout(1400);
   await expect(page.getByLabel("移除照片")).toBeVisible();
   await expect(input(page)).toHaveValue("保留这段未发送的文字");
   expect(posts).toHaveLength(1);
-  await by(page, "识别照片").click();
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   expect(posts).toHaveLength(2);
   expect(await entries(page)).toEqual([]);
 });
 
-test("选图预填 · 识别中的补充只发文字，接到当前草稿", async ({ page }) => {
+test("发图记餐 · 识别中的补充只发文字，接到当前草稿", async ({ page }) => {
   await begin(page, 29, 360);
   const posts = uploads(page);
   let release!: () => void;
@@ -390,6 +415,7 @@ test("选图预填 · 识别中的补充只发文字，接到当前草稿", asyn
     await route.continue();
   }, {times: 1});
   await choosePhoto(page);
+  await by(page, "发送").click();
   try {
     await expect(by(page, "停止")).toBeVisible();
     await input(page).fill("补一小碗毛豆");
@@ -402,7 +428,7 @@ test("选图预填 · 识别中的补充只发文字，接到当前草稿", asyn
   expect(await entries(page)).toEqual([]);
 });
 
-test("选图预填 · 停止后不重传，原草稿和没发出的文字都能保留", async ({ page }) => {
+test("发图记餐 · 停止后不重传，原草稿和没发出的文字都能保留", async ({ page }) => {
   await begin(page, 30, 390);
   await input(page).fill("晚餐双椒鸡捞面");
   await by(page, "发送").click();
@@ -418,12 +444,13 @@ test("选图预填 · 停止后不重传，原草稿和没发出的文字都能�
     await route.abort();
   }, {times: 1});
   await choosePhoto(page);
+  await by(page, "发送").click();
   try {
     await expect.poll(() => posts.length).toBe(1);
     await by(page, "停止").click();
   } finally { release(); }
   await expect(page.locator(".stream").getByRole("alert")).toContainText("已停止");
-  await expect(by(page, "识别照片")).toBeVisible();
+  await expect(by(page, "发送")).toBeVisible();
   await page.waitForTimeout(1400);
   expect(posts).toHaveLength(1);
   await expect(input(page)).toHaveValue("稍后再说");
@@ -433,7 +460,7 @@ test("选图预填 · 停止后不重传，原草稿和没发出的文字都能�
   expect(await entries(page)).toEqual([]);
 });
 
-test("选图预填 · 粘贴和拖入同一张图只提示重复，不擅自合并", async ({ page }) => {
+test("发图记餐 · 粘贴和拖入同一张图只提示重复，不擅自合并", async ({ page }) => {
   await begin(page, 31, 320);
   const file = await page.screenshot({type:"jpeg", clip:{x:4,y:4,width:50,height:50}});
   const drop = async (paste:boolean) => input(page).evaluate((el, {bytes, paste}) => {
@@ -445,9 +472,17 @@ test("选图预填 · 粘贴和拖入同一张图只提示重复，不擅自合�
   }, {bytes:[...file],paste});
   const posts = uploads(page);
   await drop(true);
+  await expect(page.getByLabel("移除照片")).toBeVisible();
+  await page.waitForTimeout(1400);
+  expect(posts).toHaveLength(0);
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(confirm(page)).toBeEnabled();
   await drop(false);
+  await expect(page.getByLabel("移除照片")).toBeVisible();
+  await page.waitForTimeout(1400);
+  expect(posts).toHaveLength(1);
+  await by(page, "发送").click();
   await expect(page.locator(".photo-placement")).toContainText("可能重复");
   await expect(rows(page)).toHaveCount(2);
   await by(page, "作为新的一餐").click();
@@ -474,6 +509,7 @@ test("手动草稿 · 自填营养、复制、移除、撤销、改餐次和改�
   await by(page,"复制一份").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(ticket(page)).toContainText("640 kcal");
+  await revealRow(page, 1);
   await by(page,"移除汤面").last().click();
   await by(page,"添加").click();
   await by(page,"米饭").click();
@@ -489,8 +525,10 @@ test("手动草稿 · 自填营养、复制、移除、撤销、改餐次和改�
   await expect(ticket(page)).toContainText("今天");
   await by(page,"收起").click();
   await fits(page);
+  await revealRow(page, 1);
   await by(page,"移除熟米饭").click();
   await expect(confirm(page)).toBeEnabled();
+  await revealRow(page, 0);
   await by(page,"移除汤面").click();
   await expect(ticket(page)).toHaveCount(0);
   await by(page,"撤销移除").click();
@@ -508,6 +546,7 @@ test("烤鸡腿信息不足时可直接选做法且不动原账", async ({page})
   await input(page).fill("午餐带骨烤鸡腿150克");
   await by(page,"发送").click();
   await expect(ticket(page)).toContainText("热量未知");
+  await revealRow(page, 0);
   await by(page,"核对做法 带骨烤鸡腿").click();
   await dialog(page).locator(".food-hit").filter({hasText:"去皮"}).first().click();
   await expect(by(page,"使用这份营养")).toBeDisabled();
@@ -700,6 +739,7 @@ test("照片追问的确认和取消不等于确认记账或丢弃草稿", async
   test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
   await begin(page, 38, 390);
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(confirm(page)).toBeEnabled();
   await by(page, "引用原图追问").click();
@@ -781,6 +821,7 @@ test("凌晨选图 · 日期待选时手改和刷新仍保留，选定昨天才�
   await begin(page, 41, 360, at(1));
   const posts = uploads(page);
   await choosePhoto(page);
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   const dates = ticket(page).locator(".date-question");
   await expect(dates).toBeVisible();
@@ -835,9 +876,11 @@ test("跨日识图 · 不重传，旧草稿可找回并合并，确认只记到�
     };
   });
   const sending = page.waitForResponse("**/api/v2/turns");
-  await input(page).fill("没发出的说明");
+
   await choosePhoto(page);
+  await by(page, "发送").click();
   expect((await sending).ok()).toBeTruthy();
+  await input(page).fill("没发出的说明");
   await crossMidnight(page);
   await page.evaluate(() => window.dispatchEvent(new Event("deliver-turn")));
   await expect(rows(page)).toHaveCount(2);
@@ -883,22 +926,118 @@ test("跨日识图 · 不重传，旧草稿可找回并合并，确认只记到�
   expect(posts).toHaveLength(2);
 });
 
-test("跨日待上传 · 仅本机保留照片，必须重新点击识别，日期仍需选择", async ({ page }) => {
+test("跨日待发送 · 图文在本机保留，点击发送后日期仍需选择", async ({ page }) => {
   await begin(page, 43, 320, at(23, -1));
   const posts = uploads(page);
   await input(page).fill("新的一天再补充");
   await choosePhoto(page);
   await crossMidnight(page);
-  await expect(page.locator("#photo-notice")).toContainText("自动上传已暂停");
+  await expect(page.locator("#photo-notice")).toContainText("发送后识别");
   await page.waitForTimeout(1400);
   expect(posts).toHaveLength(0);
   await expect(input(page)).toHaveValue("新的一天再补充");
-  await by(page, "识别照片").click();
+  await by(page, "发送").click();
   await expect(rows(page)).toHaveCount(2);
   await expect(confirm(page)).toBeDisabled();
   await ticket(page).locator(".date-question").getByRole("button", { name:/今天/ }).click();
   await expect(confirm(page)).toBeEnabled();
   expect(posts).toHaveLength(1);
-  expect(posts[0]).not.toContain("新的一天再补充");
+  await expect(input(page)).toHaveValue("");
+  expect(await entries(page)).toEqual([]);
+});
+
+test("草稿操作 · 顶部收起、键盘切换、连续加减与精确输入", async ({ page }) => {
+  await begin(page, 44, 320);
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const box = input(page), stream = page.locator(".stream");
+  await expect(nav.getByRole("link")).toHaveCount(4);
+  await expect(by(page,"发送")).toBeHidden();
+  await box.tap();
+  await expect(nav).toBeHidden();
+  await expect(page.locator(".composer")).toHaveClass(/expanded/);
+  await box.fill("午餐双椒鸡捞面");
+  await by(page,"发送").tap();
+  await expect(confirm(page)).toBeEnabled();
+  await expect(nav).toBeVisible();
+  const list = await ticket(page).locator(".draft-items").elementHandle();
+  const grams = page.getByLabel("双椒鸡捞面克重");
+  const plus = by(page, "双椒鸡捞面增加10克");
+  const minus = by(page, "双椒鸡捞面减少10克");
+  await expect(grams).toHaveValue("400");
+  for (const width of [320, 375, 440]) {
+    await page.setViewportSize({width, height: 760});
+    await fits(page);
+    expect(await ticket(page).evaluate(el => el.getBoundingClientRect().bottom))
+      .toBeLessThanOrEqual((await stream.boundingBox())!.y + 1);
+    expect(await rows(page).first().evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+  }
+  await by(page,"营养").tap();
+  await expect(ticket(page).locator(".draft-nutrients")).toBeVisible();
+  const top = (await ticket(page).boundingBox())!.y;
+  await by(page, "收起草稿").tap();
+  expect((await ticket(page).boundingBox())!.y).toBe(top);
+  await expect(plus).toBeHidden();
+  await expect(confirm(page)).toBeHidden();
+  expect((await ticket(page).boundingBox())!.height).toBeLessThan(57);
+  await box.tap();
+  await box.fill("还在输入");
+  await expect(nav).toBeHidden();
+  await box.blur();
+  await expect(nav).toBeVisible();
+  await expect(by(page, "展开草稿")).toBeVisible();
+  await by(page, "展开草稿").tap();
+  await expect(ticket(page).locator(".draft-nutrients")).toBeVisible();
+  await by(page,"营养").tap();
+  await box.tap();
+  await expect(grams).toBeHidden();
+  await by(page, "展开草稿").tap();
+  await expect(grams).toBeVisible();
+  await expect(box).toHaveValue("还在输入");
+  expect(await list!.evaluate(el => el === document.querySelector(".draft-items"))).toBeTruthy();
+  await box.fill("");
+  await box.blur();
+  await plus.tap(); await plus.tap(); await plus.tap(); await minus.tap();
+  await expect(grams).toHaveValue("420");
+  await expect(ticket(page)).toContainText(Math.round(690 * 420 / 400) + " kcal");
+  await by(page,"撤销").tap();
+  await expect(grams).toHaveValue("430");
+  await grams.fill("117.5");
+  await plus.tap();
+  await expect(grams).toHaveValue("127.5");
+  await grams.blur();
+  await expect(confirm(page)).toBeEnabled();
+  await page.reload();
+  await expect(grams).toHaveValue("127.5");
+  await grams.fill("10"); await grams.blur();
+  await expect(minus).toBeDisabled();
+  await expect(plus).toBeEnabled();
+  await by(page, "重置").tap();
+  await expect(grams).toHaveValue("400");
+  expect(await entries(page)).toEqual([]);
+});
+
+test("聊天输入 · 文字同时换菜和排除部位，不动手改行，原稿能恢复", async ({ page }) => {
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.endsWith(".routing"));
+  await begin(page, 45, 375);
+  const box = input(page);
+  const send = async (text: string) => {
+    await box.fill(text);
+    await by(page,"发送").click();
+    await expect(confirm(page)).toBeEnabled();
+  };
+  await send("午餐有牛排、水煮蛋和豆乳");
+  const liquid = page.getByLabel("豆乳毫升数");
+  await by(page, "豆乳减少10毫升").click();
+  await expect(liquid).toHaveValue("190");
+  await send("这份是鲈鱼不是牛排，鸡蛋没吃蛋黄");
+  await expect(page.getByLabel("鲈鱼克重")).toHaveValue("120");
+  await expect(page.getByLabel("水煮蛋（去蛋黄）克重")).toHaveValue("65");
+  await expect(liquid).toHaveValue("190");
+  await page.reload();
+  await expect(liquid).toHaveValue("190");
+  await by(page,"重置").click();
+  await expect(page.getByLabel("牛排克重")).toHaveValue("120");
+  await expect(page.getByLabel("水煮蛋克重")).toHaveValue("100");
+  await expect(liquid).toHaveValue("200");
   expect(await entries(page)).toEqual([]);
 });

@@ -7,7 +7,7 @@ from datetime import date
 from ..context import MEALS, consult
 from ..domain.amounts import METRIC, normalize_amounts
 from ..domain.draft import with_amount
-from ..domain.draft_reference import group_reference
+from ..domain.draft_reference import draft_subject, group_reference
 from ..domain.units import AMOUNT_FIELD, UNIT_NAME
 from ..schema import Request, Snapshot
 from ..tools import Session, records
@@ -65,21 +65,18 @@ def resize_draft(draft, instruction):
     if not draft:
         return None
     foods = draft["foods"]
-    targets = [
-        (i, name)
-        for i, f in enumerate(foods)
-        if (name := compact(f["name"])) and name in instruction
-    ]
-    if not targets and (ref := group_reference(instruction, foods)):
-        row, label = ref
-        targets.append((row - 1, label))
-    if len(targets) != 1:
+    ref = draft_subject(instruction, [compact(f["name"]) for f in foods])
+    if ref:
+        row, rest = ref
+    elif group := group_reference(instruction, foods):
+        row, label = group
+        prefix, _, rest = instruction.partition(label)
+        if not re.fullmatch(r"(?:请)?(?:帮我)?把?(?:草稿[里中]?的?)?", prefix):
+            return None
+    else:
         return None
-    index, name = targets[0]
+    index = row - 1
     food = foods[index]
-    prefix, _, rest = instruction.partition(name)
-    if not re.fullmatch(r"(?:请)?(?:帮我)?把?(?:草稿[里中]?的?)?", prefix):
-        return None
     n = compute(amount_clause(rest), food)
     if not n:
         return None

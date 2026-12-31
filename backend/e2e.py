@@ -22,14 +22,14 @@ if __name__ == "__main__":
         os.environ["DAYBITES_PUBLIC_ORIGIN"] = f"http://127.0.0.1:{web_port}"
         store = Sandbox(Path(folder))
         # Use the normal account path, then seed predictable codes in this scratch DB only.
-        for i in range(44):
+        for i in range(46):
             provision(store, f"fixture-{i}", admin=i == 18)
         with store.transaction() as db:
             db.executemany(
                 "UPDATE accounts SET login_hash=? WHERE owner=(SELECT owner FROM profiles WHERE name=?)",
                 [
                     (login_hash(f"daybites-local-test-only-{i}"), f"fixture-{i}")
-                    for i in range(44)
+                    for i in range(46)
                 ],
             )
         flags = None

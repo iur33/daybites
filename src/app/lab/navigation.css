@@ -1,6 +1,6 @@
 .lab-shell {
-  --bar-gap: max(13px, env(safe-area-inset-bottom));
-  --bar-space: calc(78px + var(--bar-gap));
+  --bar-gap: max(8px, env(safe-area-inset-bottom));
+  --bar-space: calc(58px + var(--bar-gap));
 }
 .lab-shell .bite {
   padding-bottom: var(--bar-space);
@@ -39,39 +39,45 @@
   transform: translateX(-50%);
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  width: min(91%, 480px);
-  height: 64px;
-  padding: 4px;
-  border: 1px solid #ffffffdb;
-  border-radius: 999px;
-  background: linear-gradient(150deg, #ffffff88, #fffdf551);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  box-shadow:
-    inset 0 1px 2px #ffffff38,
-    0 5px 16px #544c3826;
+  width: min(86%, 440px);
+  height: 46px;
+  place-items: center;
+}
+.lab-shell:not([data-tab="home"]) .lab-nav {
+  width: min(92%, 460px);
+  border: 1px solid var(--line);
+  background: #fffef9f5;
+  box-shadow: 0 3px 14px #40361112;
+  border-radius: 28px;
 }
 .lab-nav a {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-direction: column;
-  gap: 3px;
-  color: #393b40;
+  display: grid;
+  position: relative;
+  place-items: center;
+  width: min(70px, 88%);
+  height: 42px;
+  color: #74736c;
   text-decoration: none;
-  font-size: 11px;
-  line-height: 1.2;
-  font-weight: 550;
-  border-radius: 999px;
-  transition:
-    color 0.16s,
-    background-color 0.16s;
+  border-radius: 24px;
+  transition: color 120ms, background-color 120ms;
+  touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
+.lab-nav a span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .lab-nav a[aria-current] {
-  color: #1467c4;
-  background: #badcff66;
-  box-shadow: inset 0 2px 5px #2871a717;
+  color: #282921;
+  background: #f0eee4;
+}
+.lab-nav a:active { background: var(--tint); }
+@media (prefers-reduced-motion: reduce) {
+  .lab-nav a { transition: none; }
 }
 .lab-nav a:first-child[aria-current] svg {
   fill: currentColor;

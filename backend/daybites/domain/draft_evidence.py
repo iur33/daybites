@@ -4,6 +4,8 @@ import re
 from dataclasses import dataclass
 
 from .amounts import METRIC, explicit_amount, normalize_amounts
+from .draft_parts import part_changes
+from .draft_reference import draft_subject
 from .intake import excluded_foods
 from .mentions import GUARD, KEEP, mentions, normalized, row_number
 
@@ -52,6 +54,35 @@ def instructions(text):
             yield phrase[start:]
 
 
+def substitutions(text, names, name):
+    """A complete action or explicit contrast, with both foods identified."""
+    new = re.escape(name)
+    action = re.compile(
+        rf"(?:给我|请)?(?:{SWAP.pattern}){new}(?:约?{METRIC.pattern})?(?:吧|了)?!?"
+    )
+    # Keep "不是 A，是 B" and its reverse together, without crossing another action.
+    paired = re.sub(r",(?=(?:而|应该|并)?(?:不是|是))", "", text)
+    for phrase in instructions(paired):
+        if ref := draft_subject(phrase, names):
+            row, rest = ref
+            if action.fullmatch(normalize_amounts(rest)):
+                yield row
+                continue
+        if len(names) == 1 and action.fullmatch(
+            re.sub("^(?:请|把它|直接)*", "", phrase)
+        ):
+            yield 1
+            continue
+        contrast = re.search(
+            rf"不是(.+?)(?:而|应该)?是{new}!?$|(?<!不)是{new}(?:而|并)?不是(.+?)!?$",
+            phrase,
+        )
+        if contrast:
+            ref = draft_subject(contrast[1] or contrast[2], names)
+            if ref and not ref[1]:
+                yield ref[0]
+
+
 def nutrients(text):
     result = {}
     for key, expression in METRICS.items():
@@ -86,6 +117,9 @@ class Evidence:
         self.old = [normalized(f["name"]) for f in previous]
         self.vocabulary = set(self.old) | {normalized(f["name"]) for f in proposed}
         self.excluded = excluded_foods(self.text, self.vocabulary)
+        self.parts = (
+            list(part_changes(self.old, instructions(self.text))) if self.old else []
+        )
         self.clauses = []
         for part in instructions(self.text):
             # A following bare measured amount belongs to a single named
@@ -105,6 +139,15 @@ class Evidence:
 
     def clause(self, text):
         names = frozenset(m.name for m in mentions(text, self.vocabulary))
+        # Allow a unique short name only with a complete portion request or veto.
+        # A prefix shared with another dish is not enough to target that row.
+        if not names and (ref := draft_subject(text, self.old)):
+            row, rest = ref
+            if re.fullmatch(
+                rf"(?:改为|改成|改到|调(?:整)?[到为]|实际|只[吃喝]了?)?{METRIC.pattern}",
+                normalize_amounts(rest),
+            ) or DENIED.fullmatch(rest):
+                names = frozenset({self.old[row - 1]})
         return Clause(text, names, row_number(text, len(self.old)))
 
     def requests_change(self, index):
@@ -141,31 +184,36 @@ class Evidence:
                 raise ValueError("unverified row")
         return quote
 
+    def component(self, previous, food, link):
+        """A proposal must match both the selected food and the named part."""
+        matches = [
+            p.row for p in self.parts if p.accepts(previous[p.row - 1], food, link)
+        ]
+        if not matches:
+            return None
+        index = matches[0]
+        if (
+            len(matches) != 1
+            or self.old[index - 1] in self.excluded
+            or any(DENIED.search(c.text) for c in self.for_row(index))
+            or sum(p.row == index for p in self.parts) != 1
+        ):
+            raise ValueError("ambiguous component")
+        return index
+
     def replacement(self, name):
         """Require both ends of the substitution. Negating a food is not removal."""
         if re.search(
-            "不要|别换|没说|不用|不改|不换|不想|全[部都]?换|整餐|只留|只要|重来",
+            "不要|别换|没说|不用|不改|不换|不想|全[部都]?换|整餐|只留|只要|重来|假设|假如|如果|要是|说过|朋友说|是不是|[?？]",
             self.text,
         ):
             return None
-        new = re.escape(name)
-        candidates = []
-        for i, old in enumerate(self.old, 1):
-            source = re.escape(old)
-            if re.search(
-                rf"(?:{source}(?:给我|请)?(?:{SWAP.pattern}){new}"
-                rf"|不是{source},?(?:而|应该)?是{new}"
-                rf"|是{new},?不是{source})",
-                self.text,
-            ):
-                candidates.append(i)
-        if (
-            not candidates
-            and len(self.old) == 1
-            and re.match(rf"(?:请|把它|直接)*(?:{SWAP.pattern}){new}", self.text)
+        candidates = list(substitutions(self.text, self.old, name))
+        if len(candidates) > 1 or any(
+            GUARD.search(c.text) or KEEP.search(c.text)
+            for i in candidates
+            for c in self.for_row(i)
         ):
-            return 1
-        if len(candidates) > 1:
             raise ValueError("ambiguous substitution")
         return candidates[0] if candidates else None
 
@@ -200,6 +248,7 @@ class Evidence:
             raise ValueError("unverified portion")
         if not replacement and not (ADDITION.search(part) or name == part or amount):
             raise ValueError("unverified addition")
+        return amount
 
     def edit(self, index, old, new, quote):
         """Choose one kind of change. No amount is borrowed from another clause."""

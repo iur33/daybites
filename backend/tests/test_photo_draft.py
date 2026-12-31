@@ -197,7 +197,13 @@ def test_two_changes_in_one_turn_reach_the_same_draft(
         [
             answer(
                 [
-                    dict(MEAL, name=name, amount=quantity, draftRow=1, changeQuote=request),
+                    dict(
+                        MEAL,
+                        name=name,
+                        amount=quantity,
+                        draftRow=1,
+                        changeQuote=request,
+                    ),
                     dict(MEAL, name=addition, draftRow=0, changeQuote=join + addition),
                 ]
             )
@@ -228,7 +234,9 @@ def test_meal_assignment_is_independent_of_changed_rows(writable, assignment, me
     flags["v2_policy_version"] = POLICY
     start = propose(c, draft(item("丸子"), item("海带"), meal="lunch"))
     change = "草稿里的丸子改到78克"
-    q.append([answer([dict(MEAL, name="丸子", amount=78, draftRow=1, changeQuote=change)])])
+    q.append(
+        [answer([dict(MEAL, name="丸子", amount=78, draftRow=1, changeQuote=change)])]
+    )
     result = send(c, change + "，" + assignment, start)
     data = display(result)
     assert data["meal"] == meal and data["originalDraft"]["meal"] == "lunch"
@@ -305,3 +313,55 @@ def test_rows_preserve_same_name_servings_without_language_heuristics():
     expected = [first, second, side]
     assert preserve_edits(prior, [side], "外带小菜") == expected
     assert preserve_edits(prior, [side], "外带小菜", [(0, "外带小菜")]) == expected
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_one_file_with_caption_cannot_create_a_phantom_second_image(writable, fresh):
+    c, _, _, q, flags, calls = writable
+    flags["v2_policy_version"] = POLICY
+    panels = [
+        {
+            "photos": [{"n": 1, "role": "before"}, {"n": 2, "role": "after"}],
+            "items": [1, 2],
+        }
+    ]
+    first = dict(MEAL, portion={"before": 155, "waste": 5, "left": 35})
+    second = dict(MEAL, name="豆干", amount=62)
+    q.append([answer([first, second], photoGroups=panels, safePhotos=True), OK])
+    text = "午餐，焗南瓜实际吃了90克"
+    task = send(c, text, images=1, ask=text, **({"newMeal": "1"} if fresh else {}))
+    view = display(task)
+    assert len(calls) == 2 and "本次上传文件数" in str(calls[-1])
+    assert [f["amount"] for f in view["foods"]] == [90, 62]
+    assert "请核对" in view["reply"]
+    assert not c.get(LEDGER).json()["entries"]
+
+
+@pytest.mark.parametrize(
+    "indices,rows,invalid",
+    [
+        ([1, 1], [1], False),
+        ([1, 2], [2], False),
+        ([1, 3], [1], False),
+        ([1, 2], [1], True),
+    ],
+)
+def test_caption_cannot_hide_invalid_evidence(writable, indices, rows, invalid):
+    c, _, _, q, flags, _ = writable
+    flags["v2_policy_version"] = POLICY
+    groups = [
+        {
+            "photos": [
+                {"n": n, "role": "before" if i == 0 else "after"}
+                for i, n in enumerate(indices)
+            ],
+            "items": rows,
+        }
+    ]
+    row = (
+        dict(MEAL, portion={"before": 50, "waste": 0, "left": 70}) if invalid else MEAL
+    )
+    q.append([answer([row], photoGroups=groups), OK])
+    task = send(c, "请看这份午餐", images=1)
+    assert not display(task).get("foods")
+    assert not c.get(LEDGER).json()["entries"]

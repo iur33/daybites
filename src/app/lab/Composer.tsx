@@ -1,9 +1,10 @@
 "use client";
 import { PhotoCrop } from "./PhotoCrop";
-import { useState, useRef, type RefObject } from "react";
+import { useLayoutEffect, useState, useRef, useSyncExternalStore, type RefObject } from "react";
 import { Plus, X, ArrowUp } from "lucide-react";
 import { VoiceInput } from "./VoiceInput";
 
+import type { Message } from "./useMessage";
 import type { Photo } from "./usePhotoIntake";
 
 type ComposerProps = {
@@ -11,28 +12,43 @@ type ComposerProps = {
   onCrop:(photo:Photo,file:File)=>void;
   photos: Photo[]; onRemove:(photo:Photo)=>void; add:(files:File[])=>Promise<void>;
   voicing:boolean; setVoicing:(value:boolean)=>void; voiceEnabled:boolean; voiceHint?:string;
-  text:string; setText:(value:string)=>void; submitText:()=>void;
+  message: Message; submitText:()=>void; disclosure: string;
   setError:(value:string)=>void; focused:boolean; setFocused:(value:boolean)=>void;
   closeDetails:()=>void; busy:boolean; compressing:boolean; inFlight:boolean;
   hasDraft:boolean; editing:boolean; hasRecords:boolean;
-  pausePhotos: () => void; photoEnabled: boolean;
+  photoEnabled: boolean;
 };
 
 export function Composer({
     day, editor, photos, onCrop, onRemove, add, voicing, setVoicing, voiceEnabled, voiceHint,
-    text, setText, submitText, setError, focused, setFocused, closeDetails,
-    busy, compressing, inFlight, hasDraft, editing, hasRecords, pausePhotos, photoEnabled,
+    message, submitText, disclosure, setError, focused, setFocused, closeDetails,
+    busy, compressing, inFlight, hasDraft, editing, hasRecords, photoEnabled,
 }:ComposerProps){
   const [cropping,setCropping]=useState<Photo>();
   const picker=useRef<HTMLInputElement>(null);
+  const text = useSyncExternalStore(message.subscribe, message.read, message.read);
+  const setText = message.set;
+  const expanded = focused || compressing || !!photos.length || text.includes("\n") || text.length > 12 || (voicing && !!text);
+  const canSend = !voicing && (!!text.trim() || (!!photos.length && !busy));
+  useLayoutEffect(() => { if (voicing) editor.current?.blur(); }, [voicing, editor]);
+  useLayoutEffect(() => {
+    const field = editor.current;
+    if (!field || CSS.supports("field-sizing", "content")) return;
+    if (!expanded || (text.length < 12 && !text.includes("\n"))) {
+      field.style.removeProperty("height");
+      return;
+    }
+    field.style.height = "auto";
+    field.style.height = Math.min(116, field.scrollHeight) + "px";
+  }, [editor, expanded, text]);
   return (
-        <div className={voicing ? "composer voicing" : "composer"}>
+        <div className={"composer" + (expanded ? " expanded" : "") + (voicing ? " voicing" : "")}>
           {!!photos.length && (
             <div className="thumbs">
               {photos.map((p, i) => (
                 <span key={p.url} className="pending-image">
                   <button type="button" disabled={busy||compressing} aria-label={"裁剪照片"+(i+1)}
-                    onClick={()=>{pausePhotos();setCropping(p)}}>
+                    onClick={()=>setCropping(p)}>
                     <img src={p.url} width="56" height="56" alt="待发送" />
                     <small>裁剪</small>
                   </button>
@@ -41,6 +57,7 @@ export function Composer({
                   </button>
                 </span>
               ))}
+              <small id="photo-notice" role="status">{inFlight ? "正在识别" : "待发送"}<br/>{inFlight ? "确认后入账" : "发送后识别"}</small>
             </div>
           )}
           {cropping && photos.includes(cropping) && <PhotoCrop photo={cropping}
@@ -51,6 +68,7 @@ export function Composer({
             readOnly={voicing}
             rows={1}
             aria-label="记餐输入框"
+            aria-describedby="input-disclosure"
             onPointerDown={e => {
               const input = e.currentTarget;
               if (e.pointerType !== "touch" || document.activeElement === input ||
@@ -68,11 +86,10 @@ export function Composer({
             maxLength={800}
             value={text}
             placeholder={
-              compressing ? "可以先输入食物和份量…" : inFlight ? "可以继续补充，识别后一起更新" : focused
-                ? hasDraft
-                  ? "比如，米饭改成 120g，鸡腿去皮"
-                  : editing ? "继续调整，比如改成 80g" : hasRecords ? "比如，把午餐米饭换成红薯" : "比如，120g 米饭，一个去皮鸡腿"
-                : editing ? "继续修改或确认…" : hasDraft ? "继续补充…" : "这顿吃了什么？"
+              compressing ? "正在本机准备照片…" : inFlight ? "可继续补充…" :
+              photos.length ? "可补充说明，发送后识别" : hasDraft ? "说说要改哪里…" : focused
+                ? editing ? "继续调整份量…" : hasRecords ? "记一餐或改记录…" : "输入食物和份量…"
+                : editing ? "继续修改或确认…" : "这顿吃了什么？"
             }
             onChange={(e) => setText(e.target.value)}
             onPaste={(e) => {
@@ -85,7 +102,7 @@ export function Composer({
               if (
                 e.key === "Enter" &&
                 !e.shiftKey &&
-                !e.nativeEvent.isComposing
+                !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229
               ) {
                 e.preventDefault();
                 submitText();
@@ -96,8 +113,8 @@ export function Composer({
             type="button"
             className="attach" disabled={busy || compressing || !photoEnabled || voicing}
             aria-label="添加图片"
-            aria-describedby={photoEnabled && !voicing ? "photo-notice" : undefined}
-            onPointerDown={(e) => e.preventDefault()}
+            title="选择图片，发送后识别"
+            aria-describedby={photos.length ? "photo-notice" : undefined}
             onClick={() => picker.current?.click()}
           >
             <Plus size={25} />
@@ -115,6 +132,7 @@ export function Composer({
               e.target.value = "";
             }}
           />
+          <small id="input-disclosure" title={disclosure}>{disclosure}</small>
           <VoiceInput key={day} enabled={voiceEnabled && !busy} hint={voiceHint}
             onActive={setVoicing} onError={setError}
             onText={transcript=>{
@@ -128,13 +146,10 @@ export function Composer({
             }}
           />
           <button
-            className="send"
-            onPointerDown={(e) => e.preventDefault()}
+            className="send" type="button" hidden={!canSend}
             aria-label="发送"
-            disabled={voicing || compressing || (!text.trim() && (!!busy || !photos.length))}
-            onClick={() => {
-              submitText();
-            }}
+            disabled={compressing || !canSend}
+            onClick={submitText}
           >
             <ArrowUp size={23} />
           </button>

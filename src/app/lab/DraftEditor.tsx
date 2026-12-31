@@ -1,13 +1,14 @@
-import { useRef, useState } from "react";
-import { CalendarDays, Check, CopyPlus, Pencil, Plus, RotateCcw, Undo2, X } from "lucide-react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { CalendarDays, ChartPie, Check, ChevronDown, CopyPlus, Minus, Pencil, Plus, RotateCcw, Undo2, X } from "lucide-react";
 import { dishSample } from "@/lib/dishes";
-import { resizeFood, validServing } from "@/lib/draft-food";
+import { resizeFood, servingStep, stepServing, validServing } from "@/lib/draft-food";
 import { normalized } from "@/lib/food-library";
 import { mealName } from "@/lib/day-chat";
-import { meals, offsetDay, type Meal, type Food } from "@/lib/journal";
+import { dayProgress } from "@/lib/day-progress";
+import { emptyNutrition, meals, offsetDay, type Meal, type Food } from "@/lib/journal";
 import { foodBasis, sanityCheck } from "@/lib/meal-assist";
 import type { DuplicatePair } from "@/lib/meal-duplicates";
-import { DraftSummary } from "./DraftSummary";
+import { DraftSummary, DraftNutrients } from "./DraftSummary";
 import type { Snapshot } from "./useDraftHistory";
 
 type Props = {
@@ -15,6 +16,7 @@ type Props = {
   today: string;
   historical?: boolean;
   folded: boolean;
+  placement?: ReactNode;
   toggle: () => void;
   busy: boolean;
   ready: boolean;
@@ -35,7 +37,8 @@ export function DraftEditor(props: Props) {
   const { draft, today, folded, duplicates, busy, update } = props;
   const { foods, meal, day, choices } = draft;
   const groups = meals.filter(m => foods.some(f => (f.mealHint ?? meal) === m.id));
-  const [calendar, setCalendar] = useState(false);
+  const [panel, setPanel] = useState<"date" | "nutrients">();
+  const progress = useMemo(() => dayProgress(foods, emptyNutrition), [foods]);
   const [invalid, setInvalid] = useState(false);
   const canAdd = foods.length < 20;
   const title = !props.historical && day === today ? "今天" : day || "待选日期";
@@ -43,13 +46,18 @@ export function DraftEditor(props: Props) {
     update(foods.map((item, i) => i === index ? next : item), note);
   }
   return <aside className="ticket" aria-label="待确认草稿">
-    <DraftSummary foods={foods} date={title} folded={folded} toggle={props.toggle} />
-    {!folded && <>
+    <DraftSummary progress={progress} count={foods.length} date={title} folded={folded} toggle={props.toggle} />
+    <div hidden={folded} className="draft-body" id="draft-body">
+      {props.placement}
       <fieldset className="draft-tools" disabled={busy}>
         <button type="button" disabled={!canAdd} onClick={() => props.edit(-1)}>
           <Plus size={15} />添加</button>
-        <button type="button" aria-expanded={calendar} onClick={() => setCalendar(!calendar)}>
+        <button type="button" aria-expanded={panel === "date"}
+          onClick={() => setPanel(panel === "date" ? undefined : "date")}>
           <CalendarDays size={15} />日期</button>
+        <button type="button" aria-expanded={panel === "nutrients"}
+          onClick={() => setPanel(panel === "nutrients" ? undefined : "nutrients")}>
+          <ChartPie size={15} />营养</button>
         <button type="button" disabled={!props.undo} onClick={props.undo}><Undo2 size={15} />撤销</button>
         <button type="button" disabled={!props.reset} onClick={props.reset}
           title="恢复这餐第一次生成的草稿"><RotateCcw size={15} />重置</button>
@@ -61,18 +69,20 @@ export function DraftEditor(props: Props) {
         <button type="button" onClick={() => props.date(today)}>
           {props.historical ? today : "今天（" + today.slice(5) + "）"}</button>
       </fieldset>}
-      {calendar && <label className="draft-date">用餐日期
+      {panel === "nutrients" && <DraftNutrients progress={progress} />}
+      {panel === "date" && <label className="draft-date">用餐日期
         <input type="date" max={today} value={day} disabled={busy} onChange={e => {
           if (e.target.value && e.target.validity.valid) props.date(e.target.value);
         }} />
-        <button type="button" onClick={() => setCalendar(false)}>收起</button>
+        <button type="button" onClick={() => setPanel(undefined)}>收起</button>
       </label>}
       <div className="draft-items">
         <fieldset disabled={busy}>
         {foods.map((f, i) => {
           const selection = choices.find(c => c.name === f.name);
+          const warning = sanityCheck(f);
           return <div className="item" key={i + f.name}>
-            <div>
+            <div className="draft-food">
               {groups.length > 1 &&
                 <select aria-label={f.name + "的餐次"} value={f.mealHint ?? meal}
                   onChange={e => {
@@ -84,14 +94,22 @@ export function DraftEditor(props: Props) {
               <button type="button" className="draft-name" aria-label={"编辑" + f.name}
                 onClick={() => props.edit(i)}><b>{f.name}</b><Pencil size={13} /></button>
               {duplicates.some(pair => pair.index === i) && <span className="duplicate-flag">可能重复</span>}
+              {warning && <span className="check-note" title={warning}>待核对</span>}
+            </div>
+            <AmountInput food={f} invalid={setInvalid} update={next =>
+              change(i, next, f.name + "改为" + next.amount + f.unit)} />
+            <span className="draft-kcal">{f.nutrition.kcal === null ? "–" : Math.round(f.nutrition.kcal)} kcal</span>
+            <details className="basis">
+              <summary aria-label={f.name + "详情"} title="查看依据和更多操作"><ChevronDown size={16} /></summary>
+              {warning && <small className="check-note">{warning}</small>}
+              <small>{foodBasis(f)} · {f.note}{f.source === "label" && !f.fromLibrary && " · 确认记餐不会自动入库"}</small>
               <div className="draft-extras">
-              <details className="basis">
-                <summary>{foodBasis(f)}</summary>
-                <small>{f.note}{f.source === "label" && !f.fromLibrary && " · 确认记餐不会自动入库"}</small>
                 <button type="button" className="draft-copy" disabled={!canAdd} onClick={() =>
                   update([...foods, { ...f, traceId: undefined }], "复制" + f.name)}>
                   <CopyPlus size={15} />复制一份</button>
-              </details>
+                {f.source === "estimate" && !f.catalog && !f.fromLibrary &&
+                  <button type="button" className="draft-lookup" onClick={() => props.edit(i, true)}
+                    aria-label={"核对做法 " + f.name}>核对做法</button>}
               {props.candidates.some(d => d.name === f.name) && foods.findIndex(x => x.name === f.name) === i &&
                 <label className="dish-question">
                   <select className="dish-choice" aria-label={f.name + "要加入菜名词表吗？"}
@@ -102,20 +120,11 @@ export function DraftEditor(props: Props) {
                       <option value="fix">固定做法</option>}
                   </select>
                 </label>}
+                <button type="button" className="draft-remove" aria-label={"移除" + f.name}
+                  onClick={() => update(foods.filter((_, j) => i !== j), "移除" + f.name)}>
+                  <X size={15} />移除</button>
               </div>
-              {f.source === "estimate" && !f.catalog && !f.fromLibrary &&
-                <button type="button" className="draft-lookup" onClick={() => props.edit(i, true)}
-                  aria-label={"核对做法 " + f.name}>核对做法</button>}
-              {sanityCheck(f) && <small className="check-note">{sanityCheck(f)}</small>}
-            </div>
-            <AmountInput food={f} invalid={setInvalid} update={next =>
-              change(i, next, f.name + "改为" + next.amount + f.unit)} />
-            {f.unit === "g" ? "克" : f.unit}
-            <span>{f.nutrition.kcal === null ? "–" : Math.round(f.nutrition.kcal)} kcal</span>
-            <button type="button" aria-label={"移除" + f.name}
-              onClick={() => update(foods.filter((_, j) => i !== j), "移除" + f.name)}>
-              <X size={16} />
-            </button>
+            </details>
           </div>;
         })}
         </fieldset>
@@ -133,7 +142,7 @@ export function DraftEditor(props: Props) {
           确认记入{groups.length > 1 ? groups.length + " 餐" : groups[0]?.label}
         </button>
       </fieldset>
-    </>}
+    </div>
   </aside>;
 }
 
@@ -146,9 +155,34 @@ function AmountInput({ food, update, invalid }: {
   function valid(input: HTMLInputElement) {
     return input.value !== "" && input.validity.valid && validServing(resizeFood(food, input.valueAsNumber));
   }
-  return <input type="number" inputMode="decimal" step="any" min="0.001" max="50000"
+  const unit = food.unit === "g" ? "克" : food.unit === "mL" ? "毫升" : food.unit;
+  const current = editing === null ? food.amount : Number(editing);
+  const steps = useMemo(() => ({
+    minus: stepServing(food, current, -1), plus: stepServing(food, current, 1),
+  }), [food, current]);
+  function step(direction: 1 | -1) {
+    const next = direction === 1 ? steps.plus : steps.minus;
+    const verb = direction === 1 ? "增加" : "减少";
+    const Icon = direction === 1 ? Plus : Minus;
+    return <button type="button" disabled={!next}
+      aria-label={food.name + verb + servingStep(food.unit) + unit}
+      onPointerDown={e => {
+        // Commit an in-progress number and this tap as a single undoable edit.
+        if (e.currentTarget.parentElement?.contains(document.activeElement)) e.preventDefault();
+      }}
+      onClick={() => {
+        if (!next) return;
+        set(null);
+        invalid(false);
+        update(next);
+      }}><Icon size={16} /></button>;
+  }
+  return <div className="amount-stepper">
+    {step(-1)}
+    <input type="number" inputMode="decimal" step="any" min="0.001" max="50000"
     aria-label={food.name + (food.unit === "g" ? "克重" : food.unit === "mL" ? "毫升数" : "份量")}
     value={editing ?? food.amount ?? ""}
+    style={{ minWidth: Math.min(9, String(editing ?? food.amount ?? "").length) + "ch" }}
     onFocus={e => { cancelled.current = false; e.currentTarget.select(); }}
     onChange={e => { set(e.target.value); invalid(!valid(e.target)); }}
     onBlur={e => {
@@ -160,5 +194,8 @@ function AmountInput({ food, update, invalid }: {
     onKeyDown={e => {
       if (e.key === "Escape") cancelled.current = true;
       if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-    }} />;
+    }} />
+    <span className="draft-unit">{food.unit === "g" ? "克" : food.unit}</span>
+    {step(1)}
+  </div>;
 }

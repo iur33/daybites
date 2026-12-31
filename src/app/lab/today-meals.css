@@ -5,11 +5,23 @@
 }
 .today-bar .today-toggle[aria-expanded=true] { grid-template-rows:auto 1fr; }
 .goal-heading .compact-goals {
-  flex: 1; min-width: 0; padding: 9px 0;
+  flex: 1; min-width: 0; padding: 5px 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: clamp(10px, 4vw, 26px);
 }
-.goal-heading .compact-goals .goal-values { font-size: 12px; }
+.goal-heading .compact-goals .goal-stat {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 5px;
+}
+.goal-heading .compact-goals .goal-values { font-size: 11px; text-align: right; }
+.goal-heading .compact-goals .goal-values b { font-size: 13px; }
+.goal-heading .compact-goals .goal-label { font-size: 11px; }
+.goal-heading .compact-goals .goal-track { grid-column: 1 / -1; }
+@media (max-width: 389px) {
+  .goal-heading .compact-goals .goal-stat { grid-template-columns: 1fr; gap: 2px; }
+  .goal-heading .compact-goals .goal-values { text-align: left; }
+}
 .goal-heading .compact-goals .goal-label { color: #625e50; }
 .goal-heading .compact-goals .goal-track { height: 4px; }
 @media (max-width: 370px) {
@@ -19,12 +31,12 @@
 /* Clip from the top so the rows slide up without scaling the numbers. */
 .goal-clip { min-height:0; overflow:hidden; display:flex; flex-direction:column; justify-content:flex-end; }
 .goal-clip .goal-bars { flex:none; padding-bottom:12px; }
-.bite.keyboard:not(.keyboard-closing) .today-toggle { grid-template-rows:auto 0fr; }
+
 @media (prefers-reduced-motion: no-preference) {
   .today-bar .today-toggle { transition:grid-template-rows 240ms ease-out; }
 }
 .today-bar .today-toggle:disabled { opacity:1; }
-.goal-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:46px; font-weight:650; }
+.goal-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; min-height:40px; font-size:13px; font-weight:600; }
 .today-toggle[aria-expanded=true] svg { transform:rotate(180deg); }
 .today-panel {
   display: flex;
@@ -56,7 +68,6 @@
   padding-block: 0;
   visibility: hidden;
 }
-.bite:has(.today-panel:not([inert])) .ticket { display: none; }
 .today-panel:not([inert]) { margin-bottom: 6px; }
 @media (prefers-reduced-motion: reduce) {
   .today-panel, .goal-heading svg, .bite .stream { transition: none; }

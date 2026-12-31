@@ -43,6 +43,15 @@ def with_amount(food, amount):
     return out
 
 
+def _same_meal(old, food):
+    # An ingredient or identity correction is not a request to move a row.
+    result = dict(food)
+    result.pop("mealHint", None)
+    if "mealHint" in old:
+        result["mealHint"] = old["mealHint"]
+    return result
+
+
 def _apply(old, food, operation):
     kind, value = operation
     if kind == "portion":
@@ -69,6 +78,7 @@ def _apply(old, food, operation):
             "nutrition": {**old["nutrition"], **value},
         }
     if kind == "recipe":
+        food = _same_meal(old, food)
         # Drafts from older clients have no editor flag. A non-empty
         # manual note still belongs to the user when the dish is the same.
         if old.get("noteEdited") or (old.get("source") == "manual" and old.get("note")):
@@ -90,6 +100,7 @@ def reconcile(prior, proposed, text, links=None):
     for food, link in zip(proposed, links or [None] * len(proposed), strict=True):
         name = normalized(food["name"])
         replacement = proof.replacement(name) if name not in proof.old else None
+        part = proof.component(previous, food, link) if proof.parts else None
         quote = None
         if link:
             index, raw = link
@@ -109,7 +120,7 @@ def reconcile(prior, proposed, text, links=None):
                 raise ValueError("ambiguous draft name")
             index = matches[0]
         else:
-            index = replacement or 0
+            index = replacement or part or 0
         if index and name == proof.old[index - 1]:
             # A full reply may echo a stale photo, including rows the user
             # explicitly kept. Ignore the entire echo, even its source quote.
@@ -123,7 +134,7 @@ def reconcile(prior, proposed, text, links=None):
             ):
                 continue
         if link:
-            quote = proof.validate_quote(0 if replacement else index, raw)
+            quote = proof.validate_quote(0 if replacement or part else index, raw)
         if index and index in touched:
             raise ValueError("repeated draft row")
         if index:
@@ -133,9 +144,18 @@ def reconcile(prior, proposed, text, links=None):
                 result[index - 1] = _apply(
                     old, food, proof.edit(index, old, food, quote)
                 )
+            elif index == part:
+                result[index - 1] = _apply(
+                    old, {**food, "differentRecipe": True}, ("recipe", None)
+                )
             elif index == replacement:
-                proof.addition(food, quote, replacement=True)
-                result[index - 1] = food
+                measure = proof.addition(food, quote, replacement=True)
+                if not measure and old["amount"]:
+                    if old["unit"] != food["unit"]:
+                        raise ValueError("unrequested unit change")
+                    if old["amount"] != food["amount"]:
+                        food = with_amount(food, old["amount"])
+                result[index - 1] = _same_meal(old, food)
             else:
                 raise ValueError("unsupported replacement")
         else:

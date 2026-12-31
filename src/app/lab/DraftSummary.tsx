@@ -1,27 +1,36 @@
 import { ChevronDown } from "lucide-react";
-import { dayProgress } from "@/lib/day-progress";
-import { emptyNutrition, type Food } from "@/lib/journal";
+import type { dayProgress } from "@/lib/day-progress";
 import { nutritionText } from "@/lib/presentation";
 
-export function DraftSummary({ foods, date, folded, toggle }: {
-  foods: Food[]; date: string; folded: boolean; toggle: () => void;
+type Progress = ReturnType<typeof dayProgress>;
+
+export function DraftSummary({ progress, date, count, folded, toggle }: {
+  progress: Progress; date: string; count: number; folded: boolean; toggle: () => void;
 }) {
-  const [energy, ...nutrients] = dayProgress(foods, emptyNutrition);
-  const partial = [energy, ...nutrients].some(row => row.missing && row.amount != null);
-  return <>
-    <button type="button" className="draft-toggle" aria-expanded={!folded} onClick={toggle}>
-      <span className="draft-badge">待确认</span>
-      <span>{date} · {foods.length} 项</span>
-      <b>{energy.amount != null ? "约 " + Math.round(energy.amount) + " kcal" + (energy.missing ? "*" : "") : "热量未知"}</b>
-      <ChevronDown size={16} />
-    </button>
-    {!folded && <div className="draft-nutrients">
-      {nutrients.map(({ key, label, amount, unit, missing }) =>
-        <span key={key} data-nutrient={key}>
-          {label}
-          <b>{amount == null ? "—" : nutritionText(key, amount) + unit + (missing ? "*" : "")}</b>
-        </span>)}
-      {partial && <small>* 仅合计已知值</small>}
-    </div>}
-  </>;
+  const [energy] = progress;
+  const verb = folded ? "展开" : "收起";
+  return <button type="button" className="draft-toggle" aria-label={verb + "草稿"}
+      aria-controls="draft-body" aria-expanded={!folded} aria-describedby="draft-totals"
+      onClick={toggle}>
+    <span className="draft-badge">待确认</span>
+    <span id="draft-totals">
+      <span>{date} · {count} 项</span>
+      <b>{energy.amount != null
+        ? (energy.missing ? "已知 " : "约 ") + Math.round(energy.amount) + " kcal"
+        : "热量未知"}</b>
+    </span>
+    <span className="draft-verb">{verb}<ChevronDown size={15} /></span>
+  </button>;
+}
+
+export function DraftNutrients({ progress }: { progress: Progress }) {
+  const partial = progress.some(row => row.missing && row.amount != null);
+  return <div className="draft-nutrients">
+    {progress.slice(1).map(({ key, label, amount, unit, missing }) =>
+      <span key={key} data-nutrient={key}>
+        {label}
+        <b>{amount == null ? "—" : nutritionText(key, amount) + unit + (missing ? "*" : "")}</b>
+      </span>)}
+    {partial && <small>* 仅合计已知值</small>}
+  </div>;
 }

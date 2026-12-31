@@ -2,7 +2,7 @@
 
 import re
 
-from .mentions import normalized
+from .mentions import ORDINAL, normalized, row_number
 from .rice import NAMES as RICE
 
 # These are names for referring to a row, not interchangeable nutrition data.
@@ -27,6 +27,49 @@ LABEL = "|".join(sorted(GROUP.keys() | CATEGORY.keys(), key=lambda s: (-len(s), 
 POINTER = r"[那这]一?[项份样行个种杯碗盘]"
 REFERENCE = re.compile(rf"(?:({LABEL})类?的?{POINTER}|{POINTER}({LABEL})类?)")
 MODIFIER = re.compile(r"^(?:原味|低脂|脱脂|全脂|无糖|纯|水煮|清蒸|熟|生的)+")
+
+
+# A preparation is optional in speech, never in the nutrition reference.
+PREPARATION = re.compile(
+    r"^(?:水煮|白煮|清蒸|清炒|清炖|红烧|香煎|干煎|凉拌|煎|煮|烤|卤|蒸|炸|炖|炒|熟)"
+)
+EGG = {"蛋", "鸡蛋", "全蛋"}
+PREFIX = re.compile(
+    r"^(?:(?:请|帮我|我|把|将|其中|还有|另外|以及|草稿[里中]?|(?:原来)?[这那][份个道])的?)*"
+)
+
+
+def aliases(name):
+    label = name.partition("(")[0]
+    core = PREPARATION.sub("", label)
+    names = {name, label} - {""}
+    if core in EGG:
+        names.update(EGG)
+    elif len(core) >= 2:
+        names.add(core)
+    return names
+
+
+def draft_subject(text, names):
+    """Match only at the start. Callers must verify the entire remaining action."""
+    text = PREFIX.sub("", text)
+    if selected := ORDINAL.match(text):
+        row = row_number(text, len(names))
+        if row and 1 <= row <= len(names):
+            return row, text[selected.end() :]
+        return None
+    hits = [
+        (len(label), i)
+        for i, name in enumerate(names, 1)
+        for label in aliases(name)
+        if text.startswith(label)
+    ]
+    if hits:
+        size = max(length for length, _ in hits)
+        rows = {i for length, i in hits if length == size}
+        if len(rows) == 1:
+            return rows.pop(), text[size:]
+    return None
 
 
 def family(name):

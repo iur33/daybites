@@ -149,7 +149,7 @@ const paths={
 function icon(key,size=20){return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="'+paths[key]+'"/></svg>'}
 // 标题、摘要、英文、图标、配色、说明、示例、关联模块、代码入口、阶段
 const info={
-  ui:['用户端','输入、展示、确认','Next.js / React','phone','a','这是你打开的食迹页面。它把文字、照片和点击动作送到服务器，展示计算结果。重新打开页面时，可以按任务编号查询刚才进行到哪一步。','选图就会自动识别，输入区预填可编辑草稿。可以改份量、补菜或重置。确认后才入账。',['api','preview','task'],'src/app/lab/Chat.tsx','app'],
+  ui:['用户端','输入、展示、确认','Next.js / React','phone','a','这是你打开的食迹页面。它把文字、照片和点击动作送到服务器，展示计算结果。重新打开页面时，可以按任务编号查询刚才进行到哪一步。','选图只在本机预览，用户发送后才识别。在对话顶部的草稿中调整份量，或发消息补充。确认后才入账。',['api','preview','task'],'src/app/lab/Chat.tsx','app'],
   api:['接入层','核对身份与请求','FastAPI / HTTP','gate','a','API 是前端与服务端约定好的沟通方式。接入层先核对是谁、从哪来、格式是否正确，再把请求交给应用。','两个人都发“刚刚那碗面”，各自只会查到自己账号下的记录。过期的登录状态需要重新验证。',['app','tool'],'backend/daybites/web/runtime_api.py','app'],
   app:['应用层','组织一次操作','Application service','layers','a','把一次用户动作变成系统能执行的请求。它负责把登录账号、当前任务、业务规则和存储连接起来，决定是读数据、继续任务，还是提交已确认的修改。','用户只问“今天的钠来自哪几样”，应用取出当天记录并返回汇总，整条路径都不用写账。',['core','commit','domain'],'backend/daybites/application/turns.py','app'],
   core:['智能体运行框架','通用执行内核','Agent Harness','cpu','b','Harness 是围绕模型的一套程序。它记住任务做到哪了，挑选本轮需要的资料，安排可用工具，再检查结果。即使换一个模型，这些步骤仍由程序负责。','你说“刚才那碗面改成 300 克”。框架负责找回任务、核对记录和准备预览。食迹的规则负责计算热量，最终写入由应用层执行。',['task','context','plan','domain'],'backend/agent_core/','kernel'],
@@ -179,7 +179,7 @@ const stories={
     ['db','账本按两项保存。断线重连后，仍能查到同一份结果。']
   ],
   edit:[
-    ['ui','刚记了 400 克面。点“先裁剪”，选餐后照，附上“刚刚这一份的餐后剩余”再发送。'],
+    ['ui','刚记了 400 克面。选餐后照，点缩略图裁剪，附上“刚刚这一份的餐后剩余”再发送。'],
     ['task','找回刚才那条记录，绑定菜名、日期和餐次，不让用户重新填。'],
     ['context','带上原记录和本次餐后照。普通追问优先使用之前的解析文字。'],
     ['tool','本轮只用新图。复查旧图需另选照片并确认，撤回或过期后不发送旧图。'],

@@ -57,6 +57,20 @@ export function resizeFood(food: Food, amount: number): Food {
   return food.amount ? nextAmount(food, amount) : { ...food, amount, explicitAmount: true };
 }
 
+export function servingStep(unit: Food["unit"]) {
+  return unit === "g" || unit === "mL" ? 10 : 1;
+}
+
+// Stepping never removes a row, changes the unit or rounds a measured serving
+// to a multiple of ten. Use the same nutrient basis as manual edits.
+export function stepServing(food: Food, current: number | null, direction: -1 | 1) {
+  if (current == null || !Number.isFinite(current) || current <= 0 || current > 50000) return;
+  const next = Number((current + direction * servingStep(food.unit)).toFixed(6));
+  if (next < 0.001 || next > 50000) return;
+  const result = resizeFood(food, next);
+  return validServing(result) ? result : undefined;
+}
+
 // Inline edits resize a serving proportionally. Re-open the calculator with
 // the equivalent weights, so that seasoning is never counted a second time.
 export function portionFor(food: Food, code: string): CatalogPortion {

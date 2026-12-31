@@ -81,8 +81,9 @@ def merge_update(execution, details, bound, ask, links):
     """Convert a model patch to a full draft. A refusal preserves all metadata."""
     # A malformed patch or model-generated clear must not consume the
     # preview. Reissue the same visible draft with a fresh confirmation.
+    clear = details.get("action") == "clear"
     try:
-        if details.get("action") == "clear":
+        if clear:
             raise ValueError("discard requires user control")
         offered = details.get("foods") or []
         items, missing = reconcile(bound, offered, ask, links)
@@ -116,7 +117,11 @@ def merge_update(execution, details, bound, ask, links):
         details.update(
             action="update",
             foods=bound["foods"],
-            reply="已保留原草稿。请直接编辑对应菜品，需要清空时点「放弃草稿」。",
+            reply=(
+                "已保留原草稿。要清空整份，请点「放弃草稿」。"
+                if clear
+                else "已保留原草稿。请用菜名或第几项说明怎么改，只吃了一部分也可以补充实际吃下的量。"
+            ),
         )
         return False
     return True

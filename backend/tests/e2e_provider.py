@@ -59,10 +59,14 @@ class Fixture:
             body = "米饭有一小碗，配菜是擂椒。"
         elif stage == "audit":
             body = {"ok": True}
-        elif stage == "meal" and isinstance(data, list) and payload.get("另起一餐"):
-            assert not text and not payload.get("草稿")
-            assert not payload.get("当天对话") and not payload["当日汇总"]["已入账明细"]
-            assert "刚刚入账的单品" not in payload
+        elif stage == "meal" and isinstance(data, list) and (
+            payload.get("另起一餐")
+            or text in {"备注是两张图里的餐食", "保留这段未发送的文字", "新的一天再补充"}
+        ):
+            if payload.get("另起一餐"):
+                assert not text and not payload.get("草稿")
+                assert not payload.get("当天对话") and not payload["当日汇总"]["已入账明细"]
+                assert "刚刚入账的单品" not in payload
             await asyncio.sleep(0.25)
             body = {
                 "action": "update",
@@ -73,6 +77,27 @@ class Fixture:
                      "carbs":0, "fat":9, "protein":40, "fiberG":0, "sodiumMg":90},
                     {"name":"米饭", "amount":100, "unit":"g", "kcal":120,
                      "carbs":28, "protein":2, "fat":0.3, "fiberG":1, "sodiumMg":2},
+                ],
+            }
+        elif stage == "meal" and text == "午餐有牛排、水煮蛋和豆乳":
+            body = {
+                "action": "update",
+                "reply": "核对午餐。",
+                "foods": [
+                    {"name":"牛排", "amount":120, "unit":"g", "kcal":246},
+                    {"name":"水煮蛋", "amount":100, "unit":"g", "kcal":155},
+                    {"name":"豆乳", "amount":200, "unit":"mL", "kcal":74, "category":"drink"},
+                ],
+            }
+        elif stage == "meal" and text == "这份是鲈鱼不是牛排，鸡蛋没吃蛋黄":
+            assert not isinstance(data, list) and payload["草稿"][2]["amount"] == 190
+            body = {
+                "action": "update", "intent": {"kind":"draft"}, "reply":"已调整两项。",
+                "foods": [
+                    {"name":"水煮蛋（去蛋黄）", "amount":65, "unit":"g", "kcal":34,
+                     "draftRow":2, "changeQuote":"鸡蛋没吃蛋黄", "differentRecipe":True},
+                    {"name":"鲈鱼", "amount":120, "unit":"g", "kcal":126,
+                     "draftRow":1, "changeQuote":"这份是鲈鱼不是牛排"},
                 ],
             }
         elif stage == "meal" and "补一小碗毛豆" in text:
