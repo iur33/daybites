@@ -1,6 +1,7 @@
 """Version negotiation, form conversion and recovery endpoints. No ledger SQL."""
 
 import asyncio
+from datetime import date, timedelta
 from hashlib import sha256
 
 from fastapi import HTTPException, Request
@@ -86,6 +87,20 @@ ERRORS = {
 
 def explain(code):
     return ERRORS.get(code, (409, "当前操作已失效，请重新获取任务。"))
+
+
+def reviewable(task):
+    if task.status in (
+        State.RECEIVED,
+        State.PLANNING,
+        State.EXECUTING,
+        State.VERIFYING,
+    ):
+        return True
+    display = task.result.get("display") or {}
+    return display.get("operation") in ("save", "edit") or bool(
+        display.get("heldDraft")
+    )
 
 
 def supported(req):
@@ -181,11 +196,22 @@ def register(app, store, token, factory, source):
     def active(req: Request, day: str):
         s = scope(req)
         day = valid_day(day)
+        current = date.fromisoformat(day)
+        previous = (
+            (current - timedelta(days=1)).isoformat() if current > date.min else None
+        )
         with s.rt.store.transaction() as tx:
             s.rt.check(tx, s.actor)
             s.clean(tx)
             focus = tx.read("conversations", s.actor.owner, day) or {}
+            prior = previous and tx.read("conversations", s.actor.owner, previous)
+        # Only advertise that work remains. Loading another day's food, photos or
+        # presentation proofs requires explicitly opening that conversation.
+        pending = bool(prior) and any(
+            reviewable(task) for task in s.rt.active(s.actor, previous)
+        )
         return {
+            "previousPending": pending,
             "focus": focus.get("task"),
             "tasks": [payload(s, v) for v in s.rt.active(s.actor, day)],
         }

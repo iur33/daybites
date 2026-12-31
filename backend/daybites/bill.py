@@ -4,6 +4,8 @@ import re
 import unicodedata
 
 from pydantic import BaseModel
+
+from .domain.amounts import spoken_number
 from .schema import Name, Number
 
 
@@ -12,8 +14,21 @@ class BillItem(BaseModel):
     kcal: Number
 
 
+CHINESE = "零一二两三四五六七八九十百"
+FRACTION = re.compile(
+    rf"(?<![{CHINESE}\d])([{CHINESE}]{{1,6}})分之([{CHINESE}]{{1,6}})"
+    rf"(?![{CHINESE}\d克毫升勺碗盒瓶包袋个份片])"
+)
+
+
+def written_fraction(match):
+    bottom = "100" if match[1] == "百" else spoken_number(match[1])
+    top = spoken_number(match[2])
+    return f"{top}/{bottom}" if top.isdigit() and bottom.isdigit() else match[0]
+
+
 def normalize_share(text):
-    text = unicodedata.normalize("NFKC", text)
+    text = FRACTION.sub(written_fraction, unicodedata.normalize("NFKC", text))
     # Common shorthand 15~20% must not silently collapse to the upper endpoint.
     return re.sub(
         r"(?<![\d./])(?<!百分之)(\d{1,3}(?:\.\d+)?)\s*([~〜至到-])\s*(?=\d{1,3}(?:\.\d+)?\s*%)",
@@ -26,7 +41,7 @@ def share_range(text):
     text = normalize_share(text)
     matches = list(
         re.finditer(
-            r"(?<![\d.])(?:(\d{1,3})\s*/\s*(\d{1,3})(?![\d年月日号克g])|百分之(\d{1,3}(?:\.\d+)?)|(\d{1,3}(?:\.\d+)?)\s*%)",
+            r"(?<![\d.])(?:(\d{1,3})\s*/\s*(\d{1,3})(?![\d年月日号克g毫升勺碗盒瓶包袋个份片])|百分之(\d{1,3}(?:\.\d+)?)|(\d{1,3}(?:\.\d+)?)\s*%)",
             text,
         )
     )

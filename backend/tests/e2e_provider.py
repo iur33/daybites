@@ -11,7 +11,42 @@ class Fixture:
         data = messages[1]["content"]
         payload = json.loads(data[0]["text"] if isinstance(data, list) else data)
         text = payload.get("本次", payload.get("输入", ""))
-        if stage == "mealPlan":
+        if (
+            stage == "meal"
+            and "另需汇总" in payload.get("任务约束", {})
+            and "甜玉米" in text
+        ):
+            # The browser test only gets a preview if both real tools are
+            # available in order. Never bake a computed total into the reply.
+            steps = sum(m["role"] == "tool" for m in messages)
+            day = payload["目标日期"]
+            if steps < 2:
+                name, args = [
+                    ("get_records", {"day": day}),
+                    (
+                        "propose_changes",
+                        {"changes": [{"day": day, "row": 1, "grams": 300}]},
+                    ),
+                ][steps]
+                assert name in {t["function"]["name"] for t in tools}
+                return Response.model_validate(
+                    {
+                        "stage": stage,
+                        "message": {
+                            "tool_calls": [
+                                {
+                                    "id": str(steps),
+                                    "function": {
+                                        "name": name,
+                                        "arguments": json.dumps(args),
+                                    },
+                                }
+                            ]
+                        },
+                    }
+                )
+            body = {"action": "keep", "reply": "请核对。", "foods": []}
+        elif stage == "mealPlan":
             body = {
                 "parts": ["2勺蛋白粉", "一盒牛奶"]
                 if text == "2勺蛋白粉一盒牛奶"

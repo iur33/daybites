@@ -16,24 +16,6 @@ import {
 import { lookupSingle } from "./food-lookup";
 import { interpretShortcut } from "./shortcuts";
 
-// Allow grams as input even when the product label is per mL.
-async function lookupMeal(text: string, mode: "record", products: Product[]) {
-  const hit = await lookupSingle(text, mode, products);
-  if (hit?.kind !== "clarify") return hit;
-  const volume = text.replace(/(\d)\s*(?:克|g)/i, "$1mL");
-  if (volume === text) return hit;
-  const result = await lookupSingle(
-    volume,
-    mode,
-    products.filter((p) => p.basis.unit === "mL"),
-  );
-  if (result?.kind !== "save") return hit;
-  // The user explicitly weighed this drink in grams.
-  const food = result.changes[0].food;
-  result.changes[0].food = asGrams(food);
-  return result;
-}
-
 // Approximate portions for the lab. Calories and macros refer to the entire portion.
 // Sodium (mg) and fibre (g) scaled to the portion, without additional seasoning.
 // Health Canada, Nutrient Value of Some Common Foods, 2008 (rice, egg, fruit, milk, coffee, drumstick).
@@ -152,10 +134,10 @@ export async function fast(
         name=grams+"g"+rule.name;
       }
     }
-    const label = await lookupMeal(name, "record", today.products ?? []);
+    const label = await lookupSingle(name, "record", today.products ?? []);
     const saved=today.dishes?.find(d=>d.fixed && d.serving && dishKey(d.name)===dishKey(name))?.serving;
     const request=saved ? saved.amount+saved.unit+name : name;
-    const own = label ?? await lookupMeal(request,"record",fixedProducts(today.dishes,today.products));
+    const own = label ?? await lookupSingle(request,"record",fixedProducts(today.dishes,today.products));
 
     if (own?.kind === "save" && own.changes[0].food.amount) {
       const item=own.changes[0].food;
@@ -211,7 +193,7 @@ export async function fast(
           ]
         : [];
     });
-    const match = await lookupMeal(name, "record", past);
+    const match = await lookupSingle(name, "record", past);
     if (match?.kind === "save") {
       const hit = match.changes[0].food;
       const e = history.find(
@@ -224,8 +206,9 @@ export async function fast(
       }
     }
 
-    const ref = await lookupMeal(
-      name === "牛奶" ? "250ml牛奶" : name,
+    const usual = defaults.find(p => p.name === name && p.basis.unit === "mL");
+    const ref = await lookupSingle(
+      usual ? usual.basis.amount + usual.basis.unit + name : name,
       "record",
       defaults,
     );
@@ -236,7 +219,7 @@ export async function fast(
         fromLibrary: false,
         note:
           "每" +
-          (f.unit === "mL" ? "250 mL" : f.unit) +
+          (f.unit === "mL" && f.basis ? f.basis.amount + " mL" : f.unit) +
           " · " +
           portions.find((p) => p[0] === f.name)?.[7],
         research: undefined,
@@ -285,8 +268,8 @@ export function draftMealCorrection(text: string): Meal | undefined {
 }
 export function statedMeal(text: string): Meal | undefined {
   // A single explicit trailing assignment overrides time-of-day inference.
-  const suffix = text.match(/(?:算是|算作|记为|记作|记到|记入|计入|当作|当做|归到|归入|作为)(?:今天的?|昨天的?)?(早餐|午餐|晚餐|加餐|夜宵|宵夜)(?:吧|了)?[。！!\s]*$/);
-  if (suffix && !/(?:不|别|没|不要|不能|不想|可以|能否|是不是|算不)$/.test(text.slice(0,suffix.index).trimEnd())
+  const suffix = text.match(/(?:算是|算作|记为|记作|记到|记入|计入|当[作做]?|归到|归入|作为)(?:今天的?|昨天的?)?(早餐|午餐|晚餐|加餐|早饭|午饭|晚饭|夜宵|宵夜)(?:吧|了)?[。！!\s]*$/);
+  if (suffix && !/(?:不|别|没|不要|不能|不想|可以|能否|是不是|算不)(?:[把拿将用][^，,；;。]{1,16})?$/.test(text.slice(0,suffix.index).trimEnd())
     && !/(早餐|午餐(?!肉)|晚餐|加餐|夜宵|宵夜|早饭|午饭|晚饭)/.test(text.slice(0,suffix.index))) {
     return statedMeal(suffix[1]);
   }
@@ -365,7 +348,7 @@ export async function reconcile(
         return completeMeal(nextAmount(old[0], item.amount), item);
       }
       if (!products.length || !item.amount || item.official) return item;
-      const hit = await lookupMeal(
+      const hit = await lookupSingle(
         item.amount + item.unit + item.name,
         "record",
         products,
@@ -387,22 +370,9 @@ export async function reconcile(
   };
 }
 
-function asGrams(food: Food): Food {
-    return {
-      ...food,
-      unit: "g",
-      basis: food.basis ? { ...food.basis, unit: "g" } : undefined,
-      note: ("按 1 mL ≈ 1 g 估算。" + food.note).slice(0, 300),
-    };
-}
-
 export function metricFood(input: Food): Food {
   const food = portionToMetric(input);
-  if (!food.amount || food.unit === "g") return food;
-  if (food.unit === "mL" && food.fromLibrary && food.basis?.unit === "mL" && food.basis.portion && (input.unit === food.basis.portion.unit || input.unit === "mL")) return food;
-  if (food.unit === "mL") {
-    return asGrams(food);
-  }
+  if (!food.amount || food.unit === "g" || food.unit === "mL") return food;
   if (
     food.category === "drink" &&
     food.source === "estimate" &&
@@ -418,22 +388,19 @@ export function metricFood(input: Food): Food {
               ? 200
               : 250
           : 0;
-    const grams = size * food.amount;
-    if (grams > 0 && grams <= 50000)
+    const volume = size * food.amount;
+    if (volume > 0 && volume <= 50000)
       return {
         ...food,
-        unit: "g",
-        amount: grams,
+        unit: "mL",
+        amount: volume,
         basis: {
-          amount: grams,
-          unit: "g",
+          amount: volume,
+          unit: "mL",
           nutrition: food.nutrition,
           portion: { unit: food.unit, size, estimated: true },
         },
-        note: ("每" + food.unit + "约 " + size + " g。" + food.note).slice(
-          0,
-          300,
-        ),
+        note: ("每" + food.unit + "约 " + size + " mL。" + food.note).slice(0, 300),
       };
   }
   return food;

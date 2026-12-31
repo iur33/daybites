@@ -8,32 +8,32 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ..context import MEALS
+from ..domain.amounts import METRIC, normalize_amounts
+from ..domain.mentions import normalized, referenced_days
 from ..tools import records
+from .action_evidence import Action, covers, row_instructions
+from .turn_plan import TurnPlan, plan_for
 from .utterance import (
     CORRECTION,
     EXPLICIT_RECORD,
-    GRAMS,
     REMOVE,
     REPLACE,
     compact,
     compute,
     disowned,
-    excluded_meal,
     ingredient_change,
-    interpreted_quantity,
     item_quantity,
     matched,
     meal_text,
     named_transfer,
-    normalize_grams,
-    referenced_days,
-    restriction,
-    separate_meal,
+    quantity,
+    replacement_supported,
+    requested_meal,
     source_meals,
     total_weight,
 )
 
-Missing = Literal["target", "amount", "total", "scope"]
+Missing = Literal["target", "amount", "total", "scope", "meal", "name"]
 RowRef = Annotated[str, Field(pattern=r"^r[1-9][0-9]{0,4}$")]
 
 
@@ -46,6 +46,7 @@ class Intent(BaseModel):
     missing: Missing | None = None
     delta: Literal["add", "subtract"] | None = None
     basis: Literal["record", "preview"] | None = None
+    actions: list[Action] | None = Field(None, max_length=61)
 
     @field_validator("target", mode="before")
     @classmethod
@@ -80,38 +81,44 @@ class Route:
     consult_hint: bool
     transfer: tuple[dict, dict] | None = None
     date_conflict: bool = False
-    scope_meal: str | None = None
+    plan: TurnPlan
     bound: dict | None = None
     instruction: str = ""
     answering: Missing | None = None
     expected_total: float | None = None
     previous_amount: float | None = None
+    photo_amount: float | None = None
     aside: dict = field(default_factory=dict)
     rejected: str | None = None
 
     @classmethod
     def start(cls, req, state, fields, execution):
-        raw = compact(fields.get("ask") or req.text)
-        scoped = excluded_meal(raw)
-        text = scoped or raw
+        plan = plan_for(fields, query=execution.task.kind == "query")
+        text = plan.text
         days = referenced_days(text, req.windowDay) or [req.day]
         rows = records(state, days[0])
         candidates = matched(rows, text)
         stats = execution.context_stats
-        stats["candidates"] = min(2, len(candidates))
+        stats.update(
+            candidates=min(2, len(candidates)),
+            guarded=int(bool(plan.guards or plan.keep_amount)),
+            summaryRequested=int(bool(plan.followup)),
+        )
         return cls(
             text=text,
             days=days,
             candidates=candidates,
             transfer=None if candidates else named_transfer(rows, text),
             stats=stats,
-            restriction=restriction(fields, query=execution.task.kind == "query"),
-            new_meal=req.newMeal or separate_meal(text),
-            draft=bool(req.draft and not EXPLICIT_RECORD.search(text)),
+            restriction=plan.restriction,
+            new_meal=req.newMeal or plan.new_meal,
+            draft=bool(req.draft and not plan.record),
             linked=bool(execution.task.workspace),
             consult_hint=fields.get("consultHint") == "1",
-            date_conflict=fields.get("multipleDays") == "1" and len(days) != 2,
-            scope_meal=scoped[:2] if scoped else None,
+            date_conflict=fields.get("multipleDays") == "1"
+            and len(days) != 2
+            and not plan.measurement_aside,
+            plan=plan,
         )
 
     @property
@@ -122,6 +129,18 @@ class Route:
     def correction(self):
         return not self.new_meal and bool(
             self.instruction or CORRECTION.search(self.text)
+        )
+
+    @property
+    def has_edit_evidence(self):
+        """A rejected model guess is not itself a reason to start a task."""
+        return bool(
+            self.bound
+            or self.correction
+            or self.plan.record
+            or quantity(self.text)
+            or requested_meal(self.text)
+            or REMOVE.search(self.text)
         )
 
     @property
@@ -156,7 +175,7 @@ class Route:
             return False
         return bool(
             re.search("[、,+和]|还有|以及|另外|再加|盒|勺|瓶|杯|包|袋|罐", self.text)
-            or len(GRAMS.findall(self.text)) > 1
+            or len(METRIC.findall(self.text)) > 1
         )
 
     def consider_receipt(self, row, proposed):
@@ -200,7 +219,10 @@ class Route:
         if self.bound:
             facts["已选记录"] = self.bound
         if self.previous_amount is not None:
-            facts["上次预览克数（未提交）"] = self.previous_amount
+            facts["上次预览份量（未提交）"] = {
+                "amount": self.previous_amount,
+                "unit": self.candidates[0]["unit"],
+            }
         if self.instruction:
             facts["原更正要求"] = self.instruction
         if self.expected_total is not None:
@@ -211,6 +233,14 @@ class Route:
             facts["待调整"] = "仅草稿"
             for index, row in enumerate(ctx["草稿"], 1):
                 row["draftRow"] = index
+        if self.plan.followup:
+            facts["另需汇总"] = (
+                "先完整预览修改，服务端根据预览计算，不能声称已更改账本。"
+            )
+        if self.plan.guards:
+            facts["保持原样"] = list(self.plan.guards)
+        if self.plan.keep_amount:
+            facts["保留份量"] = True
         ctx["任务约束"] = facts
         for row in ctx["当日汇总"]["已入账明细"]:
             row["引用"] = "r" + str(row["行号"])
@@ -226,7 +256,11 @@ class Route:
         changes = preview["changes"]
         if not self.can_propose:
             return self.reject("not_permitted")
-        if intent and intent.quote and compact(intent.quote) not in self.text:
+        if (
+            intent
+            and intent.quote
+            and compact(intent.quote) not in (self.plan.original or self.text)
+        ):
             return self.reject("invalid_evidence")
         if len(changes) > 1 and not queried:
             return self.reject("needs_read")
@@ -236,6 +270,13 @@ class Route:
                 return self.reject("wrong_target")
         if not self.unambiguous(changes):
             return self.reject("ambiguous_target")
+        instructions = self.instructions if len(changes) > 1 else {}
+        if intent and intent.actions:
+            self.stats["annotatedActions"] = len(intent.actions)
+            if not covers(
+                intent.actions, preview, self.plan, self.candidates, instructions
+            ):
+                return self.reject("invalid_evidence")
         for change in changes:
             old, new = change["before"], change["after"]
             problem = self.target_error(old, new, intent) or self.operation_error(
@@ -243,6 +284,7 @@ class Route:
                 new,
                 replacement=bool(preview.get("replacement")),
                 batch=len(changes) > 1,
+                local=instructions.get(normalized(old["name"])),
                 intent=intent,
             )
             if problem:
@@ -259,8 +301,12 @@ class Route:
             re.search("都|全部|整餐|整顿|各|所有|两份|这两", self.text)
         )
 
+    @property
+    def instructions(self):
+        return row_instructions(self.text, self.candidates)
+
     def target_error(self, old, new, intent):
-        if self.scope_meal and MEALS[old["meal"]] != self.scope_meal:
+        if self.plan.protects(old) or (new and self.plan.protects(new)):
             return "wrong_target"
         if self.candidates and old not in self.candidates:
             return "wrong_target"
@@ -282,8 +328,13 @@ class Route:
             return "uncertain_intent"
         return None
 
-    def operation_error(self, old, new, *, replacement, batch, intent):
-        instruction = self.instruction or self.text
+    def operation_error(self, old, new, *, replacement, batch, local, intent):
+        instruction = normalize_amounts(local or self.instruction or self.text)
+        target_meal = requested_meal(instruction)
+        if target_meal and (not new or new["meal"] != target_meal):
+            return "wrong_operation"
+        if self.plan.keep_amount and (not new or new["amount"] != old["amount"]):
+            return "wrong_quantity"
         if self.answering == "total" or replacement:
             return self.replacement_error(old, new, replacement)
         if not new:
@@ -300,14 +351,14 @@ class Route:
             return "wrong_operation"
         if not moved and REPLACE.search(instruction):
             return "wrong_operation"
-        return self.quantity_error(old, new, batch, intent, moved)
+        return self.quantity_error(old, new, batch, intent, moved, local)
 
     @staticmethod
     def removal_error(old, instruction, batch, intent):
         if ingredient_change(instruction, old):
             return "wrong_operation"
         if REMOVE.search(instruction) or (
-            not batch and not GRAMS.search(instruction) and disowned(intent)
+            not batch and not METRIC.search(instruction) and disowned(intent)
         ):
             return None
         return "wrong_operation"
@@ -316,14 +367,10 @@ class Route:
         if not new or not replacement:
             return "wrong_replacement"
         instruction = self.instruction or self.text
-        if not ingredient_change(instruction, old):
-            if REMOVE.search(instruction):
-                return "wrong_operation"
-            same_name = new["name"] == old["name"]
-            if GRAMS.search(instruction) and (
-                same_name or new["name"] not in instruction
-            ):
-                return "wrong_operation"
+        if not replacement_supported(instruction, old, new):
+            return "wrong_replacement"
+        if new["meal"] != old["meal"] or new["day"] != old["day"]:
+            return "wrong_operation"
         total = (
             self.expected_total
             if self.answering == "total"
@@ -335,32 +382,43 @@ class Route:
 
     def quantity_base(self, row, intent=None):
         """A new leftover replaces the old estimate. An incremental edit stacks."""
-        if self.previous_amount and (
-            (intent and intent.basis == "preview")
-            or re.search("再[减少加]|基础上", self.text)
+        original = re.search("原记录|原始|原来的量|按账本|已入账", self.text)
+        if (
+            self.previous_amount
+            and not original
+            and (
+                re.search("再[减少加]|基础上", self.text)
+                or (
+                    intent
+                    and intent.basis == "preview"
+                    and re.search("刚才|上次|预览|之前那个", self.text)
+                )
+            )
         ):
             return {**row, "amount": self.previous_amount}
         return row
 
-    def quantity_error(self, old, new, batch, intent, moved):
+    def quantity_error(self, old, new, batch, intent, moved, local):
         base = self.quantity_base(old, intent)
         # The numeric label of a selected row is not the user's desired amount.
         request = (
             self.instruction if self.answering in ("scope", "target") else self.text
         )
-        if self.answering:
-            request = normalize_grams(request)
-        q = (
-            item_quantity(request, old)
-            if batch
-            else interpreted_quantity(request, intent, base["amount"], new["amount"])
-        )
+        request = normalize_amounts(local or request)
+        q = item_quantity(request, old) if batch else quantity(request)
+        if intent and intent.delta and (not q or q["kind"] != intent.delta):
+            return "wrong_quantity"
         if q and new["amount"] != compute(q, base):
             return "wrong_quantity"
-        if (
-            (batch or moved or self.answering)
-            and not q
-            and new["amount"] != old["amount"]
-        ):
+        if not q and new["amount"] != old["amount"]:
+            # Only trusted server paths may redisplay a bound preview or
+            # compute a new amount from a verified after-meal observation.
+            if self.photo_amount == new["amount"] and not moved:
+                return None
+            if self.previous_amount == new["amount"] and not moved:
+                from .continuity import PREVIEW
+
+                if PREVIEW.fullmatch(request):
+                    return None
             return "wrong_quantity"
         return None

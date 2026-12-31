@@ -128,7 +128,7 @@ def test_share_estimate_does_not_duplicate_bill():
     ],
 )
 def test_implicit_correction_preview(text, op):
-    from test_agent import GOLD, DAY
+    from test_agent import DAY, GOLD
 
     name = "煎蛋" if op["op"] == "replace" else "豆芽炒白菜"
     entry = dict(
@@ -158,7 +158,9 @@ def test_bill_total_uses_whole_table_once():
     assert share_range("20%和30%") is None
     items = [{"name": f"菜{i}", "kcal": 101} for i in range(30)]
     result = run(
-        answer([], action="keep", billItems=items, billExcluded=["饮料"], reply="不计饮料"),
+        answer(
+            [], action="keep", billItems=items, billExcluded=["饮料"], reply="不计饮料"
+        ),
         text="按整单的1/6～1/5逐项估算",
     ).json()
     assert result["action"] == "keep" and not result["preview"]

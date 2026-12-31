@@ -13,6 +13,7 @@ import type { Snapshot } from "./useDraftHistory";
 type Props = {
   draft: Snapshot;
   today: string;
+  historical?: boolean;
   folded: boolean;
   toggle: () => void;
   busy: boolean;
@@ -37,7 +38,7 @@ export function DraftEditor(props: Props) {
   const [calendar, setCalendar] = useState(false);
   const [invalid, setInvalid] = useState(false);
   const canAdd = foods.length < 20;
-  const title = day === today ? "今天" : day || "待选日期";
+  const title = !props.historical && day === today ? "今天" : day || "待选日期";
   function change(index: number, next: Food, note: string) {
     update(foods.map((item, i) => i === index ? next : item), note);
   }
@@ -55,8 +56,10 @@ export function DraftEditor(props: Props) {
       </fieldset>
       {!day && <fieldset className="date-question" disabled={busy}>
         <legend>这餐是哪天吃的？</legend>
-        <button type="button" onClick={() => props.date(offsetDay(today, -1))}>昨天（{offsetDay(today, -1).slice(5)}）</button>
-        <button type="button" onClick={() => props.date(today)}>今天（{today.slice(5)}）</button>
+        <button type="button" onClick={() => props.date(offsetDay(today, -1))}>
+          {props.historical ? offsetDay(today, -1) : "昨天（" + offsetDay(today, -1).slice(5) + "）"}</button>
+        <button type="button" onClick={() => props.date(today)}>
+          {props.historical ? today : "今天（" + today.slice(5) + "）"}</button>
       </fieldset>}
       {calendar && <label className="draft-date">用餐日期
         <input type="date" max={today} value={day} disabled={busy} onChange={e => {

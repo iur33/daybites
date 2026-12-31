@@ -107,6 +107,7 @@ export const foodSchema = z.object({
   differentRecipe:z.boolean().optional(),
   estimateRange:z.tuple([z.number().nonnegative(),z.number().nonnegative()]).optional(),
   traceId: z.uuid().optional(),
+  noteEdited: z.literal(true).optional(),
   mealHint: mealSchema.optional(),
   name: foodName,
   amount: quantity.nullable(),
@@ -152,18 +153,34 @@ const entryIdSchema = z.uuid();
 export const changeSchema = z.object({ entryId: entryIdSchema.nullable(), food: foodSchema, aliases: aliases.optional(), askToRemember: z.boolean().optional() });
 export type FoodChange = z.infer<typeof changeSchema>;
 export const batchItem=z.object({
-  id:entryIdSchema, day:daySchema.optional(),meal:mealSchema.optional(),grams:quantity.optional(),remove:z.boolean().optional(),
-});
+  id:entryIdSchema, day:daySchema.optional(), meal:mealSchema.optional(), remove:z.boolean().optional(),
+  grams:quantity.optional(), milliliters:quantity.optional(),
+}).refine(edit => edit.grams == null || edit.milliliters == null);
 export const revisionSchema = z.discriminatedUnion("op", [
-  z.object({op:z.literal("batch"), edits:z.array(batchItem).min(1).max(20), snapshots:z.record(daySchema,z.string().max(200000))}),
+  // A server that only knows "batch" must reject the whole volume edit.
+  z.object({
+    op: z.enum(["batch", "batchWithVolume"]),
+    edits: z.array(batchItem).min(1).max(20),
+    snapshots: z.record(daySchema,z.string().max(200000)),
+  }).refine(batch => (batch.op === "batchWithVolume") === batch.edits.some(edit => edit.milliliters != null)),
   z.object({ op: z.literal("move"), meal: mealSchema }),
-  z.object({ op: z.literal("grams"), amount: quantity }),
+  z.object({ op: z.enum(["grams", "milliliters"]), amount: quantity }),
   z.object({ op: z.literal("delete") }),
   z.object({ op: z.literal("replace"), food:foodSchema.pick({
     name:true,amount:true,unit:true,category:true,weight:true,nutrition:true,source:true,note:true,explicitAmount:true,
   }).extend({amount:quantity,unit:z.enum(["g","mL"]),source:z.literal("estimate")}) }),
 ]);
 export type Revision = z.infer<typeof revisionSchema>;
+
+export const editUnits = { grams: "g", milliliters: "mL" } as const;
+
+export function singleResize(revision: Revision) {
+  if (!("edits" in revision)) return "amount" in revision;
+  if (revision.edits.length !== 1) return false;
+  const [edit] = revision.edits;
+  return (edit.grams != null || edit.milliliters != null) && !edit.remove && !edit.day && !edit.meal;
+}
+
 const wording = z.array(z.string().max(800)).max(100).optional().catch(undefined);
 export const mutationSchema = z.discriminatedUnion("kind", [
   mutationBase.extend({

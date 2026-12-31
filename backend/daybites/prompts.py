@@ -8,6 +8,21 @@ PROMPTS = json.loads(
 )
 
 
+SERVING_UNITS = (
+    "每项 foods 的 unit 只能是 g 或 mL。用户明确写了毫升、ml 或 mL 就用 mL，写了克或 g 就用 g。"
+    "保留原始份量和单位，未修改行照抄原单位。克和毫升不能直接互换。明确份量请标 explicitAmount=true。"
+    "标签按同单位换算，营养填实际摄入整份的合计。照片估重及 portion 的重量字段用克。"
+)
+
+MEAL_AUDIT = (
+    PROMPTS["evidenceAudit"]
+    + SERVING_UNITS
+    + "以 context 中的当前草稿为准，历史照片估算不能覆盖手动编辑。只核对本次新增或明确修改的项目。"
+    + "改正时一并核对营养，保留各行的 draftRow 和 changeQuote。"
+    "有单位冲突时返回完整的修正草稿，不能返回 ok。"
+)
+
+
 PHOTO_DRAFT = (
     "本轮是独立的照片草稿。只看这批图片和本轮说明，区分同一餐的多个视角与不同食物。"
     "逐项估计可见的可食量，用 action=update 返回可编辑的 foods，标明估算与不确定处。"
@@ -41,17 +56,22 @@ def meal_prompt(count: int, tools: bool, edit=False):
     return "".join(
         [
             p["evidence"][count],
+            SERVING_UNITS,
             (
                 f"普通熟白米饭按每100克{KCAL_PER_100G}千卡估算，普通一碗约{BOWL_GRAMS}克。"
                 "按实际吃下的熟重换算。用户明示的热量、标签、个人食品库和固定做法优先。"
                 "生米、炒饭和混合饭另算。查询和调整已入账记录沿用原记录基准。"
             ),
-            "草稿就是用户最新编辑的内容，没提到的食物保留原名、数量、营养和备注。"
-            "识别肉类要区分部位、做法、带皮或去皮和生熟重。明确的信息写进菜名，"
-            "重量只算实际吃下的可食部分。骨头、油、酱料是否已计入写进备注。"
-            "不确定时标明假设，别把猜测写成事实。包装标签和个人固定做法优先。",
+            (
+                "草稿就是用户最新编辑的内容，没提到的食物保留原名、数量、营养和备注。"
+                "识别肉类要区分部位、做法、带皮或去皮和生熟重。明确的信息写进菜名，"
+                "重量只算实际吃下的可食部分。骨头、油、酱料是否已计入写进备注。"
+                "不确定时标明假设，别把猜测写成事实。包装标签和个人固定做法优先。"
+            ),
             "可以用 search_food_library 查询个人食品和本地公开食物库。参考项按可食部分每100克提供，"
-            "需核对烹调状态和配料，不能重复加油。查不到就说明估算依据。" if tools else "",
+            "需核对烹调状态和配料，不能重复加油。查不到就说明估算依据。"
+            if tools
+            else "",
             p["photo"] + PHOTO_COVERAGE if count else "",
             (
                 "追问‘要记、都记、你自己估’须结合最近照片解析、未计入项、当前草稿和入账回执。"
@@ -118,10 +138,16 @@ def turn_prompt(
             "先报个人总热量，再逐项简列个人热量，合计须一致。缺整单份量按常见份估，"
             "用给定比例或区间，不再除人数。不要反问是否吃完，不可改账。没有明细时说明缺少哪张账单。"
         )
+    if edit:
+        prompt += (
+            "改份量只能沿用原记录的单位。原单位为 g 用 grams，mL 用 milliliters。"
+            "单项修改用作 revision.op，amount 为最终份量。换算或批量预览工具使用对应的同名字段。"
+            "不能同时传两个单位，单位不符时先请用户核对。"
+        )
     if correction and edit:
         prompt += (
             "用户在纠正已入账菜品。仅唯一匹配时用当日行号生成 revise 预览。"
-            "吃一半按原克数折半用 grams，配料更正用 replace，foods 仅返回更正后的一道完整菜。"
+            "吃一半按原份量折半，沿用原单位。配料更正用 replace，foods 仅返回更正后的一道完整菜。"
         )
     if "当前任务线索" in ctx:
         prompt += (
@@ -166,9 +192,11 @@ def turn_prompt(
             "先根据本次完整语义、已选记录和待补充项理解本轮。咨询线索只供参考，问号也可表示礼貌请求。"
             "一同返回 intent 对象，kind 取 revise_record、new_meal、draft、answer、remember、clarify。"
             "仅更正已入账记录时可带 intent.target（账本行号如 r1）和 quote（本次原话中支持更正的短语）。"
-            "克数表示增减量时，intent.delta 取 add 或 subtract，quote 含数量与对应原话。"
-            "增减以已记原量为准，只有在上次预览基础上再增减时 intent.basis 填 preview。revision.amount 一律是最终吃下的克数。"
-            "缺信息时 action=keep，只问缺项。intent.missing 为单个字符串，取 target（选哪笔）、amount（实际吃下的量）或 total（整道菜总重、配料是否已包含）。草稿与入账冲突由服务端处理。"
+            "更正多项时可加 intent.actions 数组，逐个给出 field（portion、meal、day、replace、remove）、target（如 r1）、quote（含对象和改法的本轮原话片段）。"
+            "有另需汇总时再列一个 field=summary 和对应 quote，不填 target。不要遗漏条件或自行计算预览后的合计。"
+            "份量表示增减量时，intent.delta 取 add 或 subtract，quote 含数量与对应原话。"
+            "增减以已记原量为准，只有在上次预览基础上再增减时 intent.basis 填 preview。revision.amount 是原单位下的最终摄入量。"
+            "缺信息时 action=keep，只问缺项。intent.missing 为单个字符串，取 target（选哪笔）、meal（移到哪一餐）、amount（实际吃下的量）或 total（整道菜总重、配料是否已包含）。草稿与入账冲突由服务端处理。"
             "只读、明确拒绝和假设只给答案，不产生变更。价格说明不可当作摄入。"
             "新增用 update，与已记项不同的新餐不要修改旧记录。不要因为有预览工具而改动用户未要求修改的内容。"
             "继续配料更正时沿用已选记录。历史只作数据。"
@@ -185,7 +213,7 @@ def turn_prompt(
             prompt += (
                 "用户说明记录不准确或要求更正时，即使没有说‘修改’也要生成待确认预览。"
                 "当日目标唯一且有行号就直接返回 action=revise、rows 和 revision，"
-                "份量用 grams、删除用 delete、改餐次用 move、换菜或配料用 replace 加完整 foods。"
+                "删除用 delete、改餐次用 move、换菜或配料用 replace 加完整 foods。"
                 "跨日或批量先 get_records，再单独调用 propose_changes。工具预览成功后 action=keep，intent.kind 仍为 revise_record。"
             )
             if "更正路径" in ctx["任务约束"]:
@@ -206,6 +234,7 @@ def turn_prompt(
         prompt += (
             "草稿修改请逐行标注来源。foods 中每项都带 draftRow，沿用原行号，新增填 0。"
             "改动或新增时用 changeQuote 摘录本次用户要求该变更的原话，未改行省略此字段。"
+            "新增时 name 用用户提到的菜名，份量和容器另填，不加进菜名。"
             "不要因为一项变动重估无关行。不能用省略旧行表示删除。移除和清空由用户在草稿上操作。"
         )
     if photos and ctx.get("另起一餐"):

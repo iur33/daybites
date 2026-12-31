@@ -35,6 +35,7 @@ export type TaskDisplay = {
   reply: string;
   question?: { title: string; options: string[] };
   editChoices?: "scope" | string[];
+  mealFrom?: Meal;
   foods?: Food[];
   day?: string;
   meal?: Meal;
@@ -65,7 +66,7 @@ export type RuntimeTask = {
   };
 };
 export type Shown = Proposal & { presentationId: string; requestId: string };
-export type TaskList = { focus?: string; tasks: RuntimeTask[] };
+export type TaskList = { focus?: string; tasks: RuntimeTask[]; previousPending?: boolean };
 
 export const versionHeader = { "X-DayBites-Runtime": "2" };
 export const running = (t: RuntimeTask) => ["received","planning","executing","verifying"].includes(t.status);

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { versionHeader } from "../src/client/task-api";
 import { localDay } from "../src/lib/meal-date";
 
 const by = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
@@ -44,7 +45,18 @@ async function watchPhotos(page: Page) {
   });
 }
 
-async function begin(page: Page, id: number, width: number) {
+// Keep the fixture day and both browser tabs aligned even if CI crosses midnight.
+// Fix only the wall clock. Debounce, timeout and cancellation timers stay live.
+const testDate = new Date();
+function at(hour: number, offset = 0) {
+  const when = new Date(testDate);
+  when.setDate(when.getDate() + offset);
+  when.setHours(hour, 30, 0, 0);
+  return when;
+}
+
+async function begin(page: Page, id: number, width: number, time = at(12)) {
+  await page.clock.setFixedTime(time);
   await page.setViewportSize({ width, height: width > 700 ? 900 : 760 });
   await page.goto("/");
   await page.getByLabel("邀请码").fill("daybites-local-test-only-" + id);
@@ -52,8 +64,8 @@ async function begin(page: Page, id: number, width: number) {
   await expect(input(page)).toBeEnabled();
 }
 
-async function entries(page: Page) {
-  return (await (await page.request.get("/api/ledger?day=" + localDay())).json()).entries;
+async function entries(page: Page, day = localDay(testDate)) {
+  return (await (await page.request.get("/api/ledger?day=" + day)).json()).entries;
 }
 
 async function fits(page: Page) {
@@ -122,6 +134,74 @@ test("离线草稿 · 从查库到加油扣骨，撤销、刷新、重置和确�
   expect(saved[0].nutrition.kcal).toBe(283.4);
   expect(saved[0].catalog.discard).toBe(50);
   expect(calls).toEqual([]);
+});
+
+test("查库备注 · 跨刷新改热量和单位，保留手写内容", async ({ page }) => {
+  await begin(page, 34, 375);
+  await by(page, "查热量 · 手动记").click();
+  await by(page, "烤鸡腿").click();
+  const modal = dialog(page);
+  await modal.locator(".food-hit").first().click();
+  await modal.getByLabel("食物总重 (g)").fill("160");
+  await by(page,"使用这份营养").click();
+  const note = modal.getByLabel("做法与备注");
+  const memo = "蘸料单放，只吃了一半";
+  await note.fill(memo);
+  await by(page, "添加到草稿").click();
+  await expect(confirm(page)).toBeEnabled();
+  const open = by(page, "编辑烤鸡腿（带皮）");
+  await page.reload();
+  await open.click();
+  await expect(note).toHaveValue(memo);
+  const energy = modal.getByLabel("热量 (kcal)");
+  await energy.fill("264");
+  await expect(note).toHaveValue(memo);
+  await by(page,"更新草稿").click();
+  await expect(confirm(page)).toBeEnabled();
+  await page.reload();
+  await open.click();
+  await expect(energy).toHaveValue("264");
+  await expect(note).toHaveValue(memo);
+  await modal.getByLabel("单位").selectOption("mL");
+  await expect(note).toHaveValue(memo);
+  await expect(energy).toHaveValue("");
+  expect(await entries(page)).toHaveLength(0);
+});
+
+test("旧图复查 · 选择后可退出、只发文字、单次授权或撤回", async ({ page }) => {
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
+  await begin(page, 33, 320);
+  await choosePhoto(page);
+  await expect(rows(page)).toHaveCount(2);
+  await page.reload();
+  const link = by(page, "引用原图追问");
+  await expect(link).toBeVisible();
+  const requests = uploads(page);
+  const sheet = page.getByRole("dialog", { name: "这次需要复查原图吗？" });
+  const question = "请按画面核实数量";
+  await link.click();
+  await input(page).fill(question);
+  await by(page, "发送").click();
+  await expect(sheet).toContainText(question);
+  await fits(page);
+  await sheet.getByLabel("关闭", { exact: true }).click();
+  await expect(input(page)).toHaveValue(question);
+  expect(requests).toHaveLength(0);
+  const articles = page.locator(".stream article");
+  for (const [i, choice] of ["仅发送文字", "复查原图并发送", "复查原图并发送"].entries()) {
+    const count = await articles.count();
+    if (i) await link.click();
+    await input(page).fill(i === 2 ? "仅凭文字判断，取消本次授权" : question);
+    await by(page, "发送").click();
+    await sheet.getByRole("button", {name: choice, exact: true}).click();
+    await expect(articles).toHaveCount(count + 1);
+    await expect(by(page, "取消引用原图")).toHaveCount(0);
+    await expect(articles.last().getByText("查看原图复查结果")).toHaveCount(i === 1 ? 1 : 0);
+    if (i === 2) await expect(articles.last()).toContainText("未复查原图");
+    expect(requests.at(-1)?.includes("retryPhotoTurn")).toBe(i !== 0);
+    expect(requests.at(-1)?.includes("photoReviewConfirmed")).toBe(i !== 0);
+  }
+  expect(await entries(page)).toHaveLength(0);
 });
 
 test("照片草稿 · 手改后追问带上最新版，刷新重置不再识图", async ({ page }) => {
@@ -454,6 +534,7 @@ test("草稿冲突 · 前台恢复保留本页手改，另存后只确认最新�
   await by(page,"编辑熟米饭").click();
   await dialog(page).getByLabel("份量").fill("222");
   const other = await page.context().newPage();
+  await other.clock.setFixedTime(at(12));
   await other.goto("/");
   await expect(confirm(other)).toBeEnabled();
   const elsewhere = other.getByLabel("熟米饭克重");
@@ -508,4 +589,316 @@ test("草稿冲突 · 前台恢复保留本页手改，另存后只确认最新�
   expect(saved).toHaveLength(1);
   expect(saved[0].amount).toBe(162);
   await other.close();
+});
+
+async function seedLunch(page: Page, amounts: number[]) {
+  const data = {
+    kind: "save", requestId: crypto.randomUUID(), day: localDay(testDate), meal: "lunch", status: "recorded",
+    changes: amounts.map(amount => ({ entryId: null, food: {
+      name:"甜玉米", amount, unit:"g", category:"food", weight:"cooked", note:"",
+      source:"manual", explicitAmount:true, nutrition:{kcal:110, carbs:25, fat:0, protein:2},
+    }})),
+  };
+  const created = await page.request.post("/api/ledger", {headers:{origin:new URL(page.url()).origin}, data});
+  expect(created.ok()).toBeTruthy();
+  await page.reload();
+  await expect(input(page)).toBeEnabled();
+}
+
+async function writeTurn(page: Page, message: string) {
+  const stream = page.locator(".stream article");
+  const count = await stream.count();
+  await input(page).fill(message);
+  await by(page,"发送").click();
+  await expect(stream).toHaveCount(count + 1);
+}
+
+test("多轮 · 撤回取消选项，刷新不能用旧动作生成预览", async ({ page }) => {
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
+  await begin(page, 35, 390);
+  await seedLunch(page, [110,160]);
+  const original = await entries(page);
+  const choices = page.getByRole("group",{name:"选择修改对象"});
+  await writeTurn(page, "把午餐甜玉米改成81克");
+  await expect(choices).toBeVisible();
+  await writeTurn(page, "第二份，别改了");
+  await expect(choices).toHaveCount(0);
+  await page.reload();
+  await expect(input(page)).toBeEnabled();
+  await expect(choices).toHaveCount(0);
+  await writeTurn(page, "第二份");
+  await expect(page.getByLabel("修改预览")).toHaveCount(0);
+  expect(await entries(page)).toEqual(original);
+});
+
+test("多轮 · 同时改量并汇总，刷新后确认同一预览",async ({page})=>{
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
+  await begin(page,36,375);
+  await seedLunch(page, [100]);
+  const stages: string[] = [];
+  await page.exposeFunction("observeStage", (stage: string) => { stages.push(stage); });
+  await page.evaluate(() => window.addEventListener("daybites:route", event => {
+    void (window as unknown as {observeStage(s: string): Promise<void>})
+      .observeStage((event as CustomEvent<string>).detail);
+  }));
+  const accepted = page.waitForResponse(r =>
+    r.request().method() === "POST" && r.url().endsWith("/api/v2/turns"),
+  );
+  await writeTurn(page, "把午餐甜玉米改成300克，再告诉我全天吃了多少");
+  const request = await accepted;
+  const task = await request.json();
+  const path = "/api/v2/tasks/" + encodeURIComponent(task.taskId);
+  const scope = request.request().headers()["x-daybites-scope"];
+  const readTask = async () => {
+    const response = await page.request.get(path, {
+      headers: { ...versionHeader, "X-DayBites-Scope": scope },
+    });
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const preview=page.getByLabel("修改预览");
+  await expect(preview).toContainText("300 g");
+  await expect(page.locator(".stream")).toContainText("热量合计 330 kcal");
+  await expect.poll(() => stages).toContain("presented");
+  expect(stages).toEqual(expect.arrayContaining(["input", "fresh"]));
+  const before = await readTask();
+  expect(before.turnId).toBe(task.turnId);
+  expect(before.result.proposal).toBeDefined();
+  await page.reload();
+  await expect(preview).toBeVisible();
+  await expect(page.locator(".stream")).toContainText("热量合计 330 kcal");
+  expect((await entries(page))[0].amount).toBe(100);
+  const restored = await readTask();
+  expect(restored.result.proposal).toEqual(before.result.proposal);
+  const commit = page.waitForResponse(r => r.url().endsWith(path + "/confirm"));
+  await by(page, "确认修改").click();
+  const receipt = await (await commit).json();
+  expect(receipt.result.kind).toBe("receipt");
+  await expect(preview).toHaveCount(0);
+  await page.reload();
+  await expect(input(page)).toBeEnabled();
+  expect((await entries(page)).map((row: {amount:number}) => row.amount)).toEqual([300]);
+});
+
+test("日期 · 无问号的未来饮食咨询可达，未来记餐被拦截", async ({page})=>{
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
+  await begin(page,37,360);
+  const requests=uploads(page);
+  for(const suffix of ["","？"]) {
+    await writeTurn(page,"明天午饭可能会点汉堡，能给点思路吗"+suffix);
+    await expect(ticket(page)).toHaveCount(0);
+  }
+  await input(page).fill("明天午餐牛奶200毫升");
+  await by(page,"发送").click();
+  await expect(page.getByText(/只能记今天或更早/)).toBeVisible();
+  expect(requests).toHaveLength(2);
+  expect(await entries(page)).toHaveLength(0);
+});
+
+
+test("照片追问的确认和取消不等于确认记账或丢弃草稿", async ({page}) => {
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
+  await begin(page, 38, 390);
+  await choosePhoto(page);
+  await expect(rows(page)).toHaveCount(2);
+  await expect(confirm(page)).toBeEnabled();
+  await by(page, "引用原图追问").click();
+  const writes: string[] = [];
+  page.on("request", r => {
+    if (r.method() === "POST" && /\/(?:confirm|cancel|turns)$/.test(r.url())) writes.push(r.method());
+  });
+  for (const command of ["确认", "取消"]) {
+    await input(page).fill(command);
+    await by(page, "发送").click();
+    await expect(page.getByText(/请先取消引用原图/)).toBeVisible();
+    // While typing, the mobile ticket collapses to a summary.
+    await expect(page.getByRole("complementary", { name: "待确认草稿" })).toContainText("2 项");
+    await expect(input(page)).toHaveValue(command);
+  }
+  await by(page, "取消引用原图").click();
+  await input(page).fill("不改了");
+  await by(page, "发送").click();
+  await expect(page.getByText(/已保留草稿/)).toBeVisible();
+  await page.reload();
+  await expect(rows(page)).toHaveCount(2);
+  expect(await entries(page)).toEqual([]);
+  expect(writes).toEqual([]);
+});
+
+test("多轮 · 刷新后选择目标餐次，只移动已选中的那一份", async ({ page }) => {
+  test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("routing"));
+  await begin(page, 39, 320);
+  await seedLunch(page, [113, 172]);
+  const original = await entries(page);
+  await writeTurn(page, "想给午餐的甜玉米换个餐次");
+  const choices = page.getByRole("group", { name: "选择修改对象" });
+  await choices.getByRole("button", { name: /172/ }).click();
+  const meals = page.getByRole("group", { name: "选择目标餐次" });
+  await expect(meals.getByRole("button")).toHaveCount(3);
+  await expect(meals.getByRole("button", { name: "午餐" })).toHaveCount(0);
+  await page.reload();
+  await expect(meals).toBeVisible();
+  await meals.getByRole("button", { name: "晚餐" }).click();
+  const preview = page.getByLabel("修改预览");
+  await expect(preview).toContainText("晚餐");
+  await expect(preview).toContainText("172");
+  await expect(preview).not.toContainText("113 g");
+  await expect(meals).toHaveCount(0);
+  expect(await entries(page)).toEqual(original);
+});
+
+test("容量 · 手改毫升后刷新、确认和入账均保留原单位", async ({ page }) => {
+  await begin(page, 40, 320);
+  await writeTurn(page, "今天午餐喝了牛奶250毫升");
+  const volume = ticket(page).getByLabel(/牛奶毫升数$/);
+  await expect(volume).toHaveValue("250");
+  await volume.fill("180");
+  await volume.blur();
+  await expect(confirm(page)).toBeEnabled();
+  await fits(page);
+  await expect.poll(async () => (await entries(page)).length).toBe(0);
+  await page.reload();
+  await expect(volume).toHaveValue("180");
+  await expect(rows(page).first()).toContainText("mL");
+  await confirm(page).click();
+  await expect(ticket(page)).toHaveCount(0);
+  const saved = await entries(page);
+  expect(saved).toHaveLength(1);
+  expect(saved[0]).toMatchObject({ amount:180, unit:"mL" });
+  if (!process.env.DAYBITES_TEST_POLICY?.includes("routing")) return;
+  await writeTurn(page, "午餐的牛奶只喝了120毫升");
+  const preview = page.getByLabel("修改预览");
+  await expect(preview).toContainText("120 mL");
+  await page.reload();
+  await expect(preview).toContainText("120 mL");
+  expect((await entries(page))[0]).toMatchObject({ amount:180, unit:"mL" });
+  await by(page, "确认修改").click();
+  await expect(preview).toHaveCount(0);
+  expect((await entries(page))[0]).toMatchObject({ amount:120, unit:"mL" });
+});
+
+test("凌晨选图 · 日期待选时手改和刷新仍保留，选定昨天才可入账", async ({ page }) => {
+  await begin(page, 41, 360, at(1));
+  const posts = uploads(page);
+  await choosePhoto(page);
+  await expect(rows(page)).toHaveCount(2);
+  const dates = ticket(page).locator(".date-question");
+  await expect(dates).toBeVisible();
+  await expect(confirm(page)).toBeDisabled();
+  const grams = page.getByLabel("去皮烤鸡腿克重");
+  const saved = page.waitForResponse("**/api/v2/proposals");
+  await grams.fill("163"); await grams.blur();
+  expect((await saved).ok()).toBeTruthy();
+  await page.reload();
+  await expect(grams).toHaveValue("163");
+  await expect(dates).toBeVisible();
+  await expect(confirm(page)).toBeDisabled();
+  const previous = localDay(at(1, -1));
+  expect(await entries(page, previous)).toEqual([]);
+  await dates.getByRole("button", { name: /昨天/ }).click();
+  await expect(confirm(page)).toBeEnabled();
+  await confirm(page).click();
+  await expect(ticket(page)).toHaveCount(0);
+  expect(await entries(page)).toEqual([]);
+  const yesterday = await entries(page, previous);
+  expect(yesterday).toHaveLength(2);
+  expect(yesterday).toContainEqual(expect.objectContaining({ name:"去皮烤鸡腿", amount:163 }));
+  expect(posts).toHaveLength(1);
+});
+
+async function crossMidnight(page: Page) {
+  await page.clock.setFixedTime(at(0));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+}
+
+test("跨日识图 · 不重传，旧草稿可找回并合并，确认只记到原日期", async ({ page }) => {
+  await begin(page, 42, 390, at(23, -1));
+  const posts = uploads(page);
+  const yesterday = localDay(at(23, -1));
+  await input(page).fill("晚餐双椒鸡捞面");
+  await by(page, "发送").click();
+  await expect(confirm(page)).toBeEnabled();
+  const old = page.getByLabel("双椒鸡捞面克重");
+  await old.fill("193"); await old.blur();
+  await expect(confirm(page)).toBeEnabled();
+
+  // Hold only delivery of the real response. Reconstructing a multipart
+  // request with route.fetch can drop the photo bytes in WebKit.
+  await page.evaluate(() => {
+    const send = window.fetch;
+    const hold = new Promise<void>(resolve =>
+      window.addEventListener("deliver-turn", () => resolve(), { once:true }));
+    window.fetch = async (url, init) => {
+      const result = await send(url, init);
+      if (init?.body instanceof FormData && init.body.has("photo")) await hold;
+      return result;
+    };
+  });
+  const sending = page.waitForResponse("**/api/v2/turns");
+  await input(page).fill("没发出的说明");
+  await choosePhoto(page);
+  expect((await sending).ok()).toBeTruthy();
+  await crossMidnight(page);
+  await page.evaluate(() => window.dispatchEvent(new Event("deliver-turn")));
+  await expect(rows(page)).toHaveCount(2);
+  await expect(ticket(page)).toContainText(yesterday);
+  await expect(by(page, "反馈今日对话")).toHaveCount(0);
+  await expect(input(page)).toHaveCount(0);
+  await expect(confirm(page)).toBeEnabled();
+  const grams = page.getByLabel("去皮烤鸡腿克重");
+  await page.route("**/api/v2/proposals", route => route.fulfill({
+    status:503, json:{ error:"暂时无法同步" },
+  }), { times:1 });
+  await grams.fill("168"); await grams.blur();
+  await expect(by(page, "重试同步")).toBeVisible();
+  await expect(by(page, "进入今天")).toBeDisabled();
+  await expect(grams).toHaveValue("168");
+  await expect(confirm(page)).toBeDisabled();
+  await by(page, "重试同步").click();
+  await expect(confirm(page)).toBeEnabled();
+  await fits(page);
+  await by(page, "进入今天").click();
+  await expect(input(page)).toHaveValue("没发出的说明");
+  await expect(ticket(page)).toHaveCount(0);
+  await expect(by(page, "查看昨日待办")).toBeVisible();
+  await page.reload();
+  await by(page, "查看昨日待办").click();
+  await expect(grams).toHaveValue("168");
+  await by(page, "补充上一餐").click();
+  await dialog(page).getByRole("button", {name:/晚餐.*双椒鸡捞面/}).click();
+  await expect(rows(page)).toHaveCount(3);
+  await expect(old).toHaveValue("193");
+  await expect(grams).toHaveValue("168");
+  await expect(confirm(page)).toBeEnabled();
+  expect(await entries(page, yesterday)).toEqual([]);
+  await confirm(page).click();
+  await expect(input(page)).toBeEnabled();
+  await expect(ticket(page)).toHaveCount(0);
+  await expect(by(page, "查看昨日待办")).toHaveCount(0);
+  await expect(page.getByText("已更新 " + yesterday + " 的账本")).toBeVisible();
+  expect(await entries(page)).toEqual([]);
+  const items = await entries(page, yesterday);
+  expect(items).toHaveLength(3);
+  expect(items.map((row: {amount:number}) => row.amount)).toEqual(expect.arrayContaining([193,168]));
+  expect(posts).toHaveLength(2);
+});
+
+test("跨日待上传 · 仅本机保留照片，必须重新点击识别，日期仍需选择", async ({ page }) => {
+  await begin(page, 43, 320, at(23, -1));
+  const posts = uploads(page);
+  await input(page).fill("新的一天再补充");
+  await choosePhoto(page);
+  await crossMidnight(page);
+  await expect(page.locator("#photo-notice")).toContainText("自动上传已暂停");
+  await page.waitForTimeout(1400);
+  expect(posts).toHaveLength(0);
+  await expect(input(page)).toHaveValue("新的一天再补充");
+  await by(page, "识别照片").click();
+  await expect(rows(page)).toHaveCount(2);
+  await expect(confirm(page)).toBeDisabled();
+  await ticket(page).locator(".date-question").getByRole("button", { name:/今天/ }).click();
+  await expect(confirm(page)).toBeEnabled();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).not.toContain("新的一天再补充");
+  expect(await entries(page)).toEqual([]);
 });

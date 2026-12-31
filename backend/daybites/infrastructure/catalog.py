@@ -8,9 +8,10 @@ from functools import lru_cache
 from pathlib import Path
 from threading import Lock
 
-from ..domain.catalog import Reference, combine, normalize, poultry_matches
+from ..domain.catalog import Reference, combine, normalize
 from ..domain.rice import NAMES as RICE_NAMES
 from ..domain.rice import PER_100G, is_plain_rice
+from ..domain.variants import poultry_matches
 from ..schema import Nutrition
 from .catalog_names import NAMES, RECIPES, TOPICS, VARIANTS
 
@@ -151,7 +152,9 @@ class Catalog:
         ]
         variants, _ = poultry_matches(name, VARIANTS)
         if variants:
-            return [self.items[k] for k in (codes + variants)[:limit]]
+            return [
+                self.items[k] for k in list(dict.fromkeys(codes + variants))[:limit]
+            ]
         if text in self.topics:
             return self.alternatives(name)[:limit]
         # Match whole words for multi-word English queries in any order.

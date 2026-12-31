@@ -55,7 +55,7 @@ LABELS = {
     "modelAction": {"keep", "update", "clear", "revise"},
     "intent": {"new_meal", "draft", "revise_record", "clarify", "remember", "answer"},
     "outcome": {"question", "answer", "edit", "save"},
-    "missing": {"target", "amount", "total", "scope"},
+    "missing": {"target", "amount", "total", "scope", "meal", "name"},
     "denial": REASONS,
     "lastToolError": REASONS,
     "candidates": {0, 1, 2},  # 2 is two or more
@@ -73,6 +73,20 @@ NUMERIC = (
     "visibleReview",
     "visibleProposal",
     "splitAttempt",
+    "guarded",
+    "annotatedActions",
+    "recoveredBatch",
+    "summaryRequested",
+    "summaryCompleted",
+    "reviewRequested",
+    "reviewWithheld",
+    "reviewCompleted",
+    "reviewImages",
+    "patchApplied",
+    "patchRejected",
+    "missingAddition",
+    "draftRetry",
+    "draftRetryValid",
     "toolAttempts",
     "toolRepaired",
     "newEvidence",
@@ -86,9 +100,11 @@ NUMERIC = (
     "propose_changes",
     "review_photo",
 )
+# Projection is a selection of whole turns, not a model token count.
+HISTORY = {"historyUnits": 144000, "historyKept": 100000, "historyDropped": 100000}
 ROUTING = ", ".join(
     f"json_extract(r.payload,'$.context.{field}') AS {field}"
-    for field in ("routeVersion", *LABELS, *NUMERIC)
+    for field in ("routeVersion", *LABELS, *NUMERIC, *HISTORY)
 )
 STATES = {
     "received",
@@ -178,8 +194,17 @@ def observe_route(bucket, row):
     counts["runs"] += 1
     for key in NUMERIC:
         value = row[key]
-        if type(value) is int and 0 <= value <= 32:
+        if type(value) is int and 0 <= value <= (
+            61 if key == "annotatedActions" else 32
+        ):
             counts[key] += value
+    if all(type(row[k]) is int and 0 <= row[k] <= cap for k, cap in HISTORY.items()):
+        counts["historyRuns"] += 1
+        counts["historyTrimmed"] += int(row["historyDropped"] > 0)
+        for key in HISTORY:
+            counts[key] += row[key]
+    if row["entry"] == "turn":
+        counts["withoutModel"] += int(row["attempts"] == 0)
     if row["status"] == "awaiting_confirmation":
         if row["committed"]:
             state = "committed"

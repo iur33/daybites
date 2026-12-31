@@ -589,6 +589,8 @@ dialog.chat-viewer {
 .bite .photo-reading summary { cursor: pointer; color: #74510d; }
 .bite .photo-reading span { display: block; padding-top: 6px; overflow-wrap: anywhere; }
 .bite .photo-reference { display: flex; color: #74510d; font-size: 14px; min-height: 34px; }
+.photo-decision p { overflow-wrap: anywhere; white-space: pre-wrap; }
+.photo-decision .chat-photos { max-width: 100%; }
 .bite .photo-linked { border-radius: 12px; background: var(--tint); padding: 7px 12px; font-size: 13px; margin-bottom: 5px; }
 .bite .chat-feedback { font-size: 14px; min-height: 44px; margin-block: -4px; padding-inline: 5px; }
 .bite .intro summary { font-size: 14px; color: #716f63; cursor: pointer; padding: 8px; }

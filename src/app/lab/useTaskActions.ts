@@ -43,12 +43,14 @@ export function useTaskActions(props:Props) {
   const [features,setFeatures]=useState<string[]>([]);
   const [selected,select]=useState<RuntimeTask>();
   const [others,stash]=useState<RuntimeTask[]>([]);
+  const [previousPending,setPreviousPending]=useState(false);
   const current=useRef<RuntimeTask|undefined>(undefined);
   const [syncing,setSyncing]=useState(false);
   const [shown,publish]=useState<Shown>();
   const seen=useRef<Shown|undefined>(undefined);
   const synced=useRef("");
   const revision=useRef(0);
+  const activateNext=useRef(false);
   const chain=useRef<Promise<unknown>>(Promise.resolve());
   const [persisted,setPersisted]=useState("");
   const visibleKey=signature(draft);
@@ -81,6 +83,10 @@ export function useTaskActions(props:Props) {
   }
 
   useEffect(()=>{
+    bind();
+    stash([]);
+    setPreviousPending(false);
+    activateNext.current=false;
     return ()=>{
       channel.current=undefined;
       revision.current++;
@@ -118,6 +124,7 @@ export function useTaskActions(props:Props) {
       latest.current.editing() || before!==signature(latest.current.draft) || (!!before&&before!==synced.current);
     const list=await api.active();
     if(changed() || latest.current.busy)return;
+    setPreviousPending(!!list.previousPending);
     const focus=list.tasks.find(t=>t.taskId===list.focus);
     const waiting=list.tasks.filter(t=>t!==focus && actionable(t));
     stash(waiting);
@@ -181,7 +188,6 @@ export function useTaskActions(props:Props) {
   // Only acknowledge a revision after React rendered its exact contents.
   const ref=selected?.result.proposal;
   const visible=selected?.result.display?.operation==="edit" || (!!visibleKey&&persisted===visibleKey);
-  const activateNext=useRef(false);
   useEffect(()=>{
     if(!active||busy||!visible||!ref||!selected||!channel.current || seen.current?.proposalId===ref.proposalId)return;
     const api=channel.current;
@@ -334,6 +340,7 @@ export function useTaskActions(props:Props) {
     const api=client();
     const list=await api.active();
     protect(api);
+    setPreviousPending(!!list.previousPending);
     const focus=list.tasks.find(t=>t.taskId===list.focus);
     stash(list.tasks.filter(t=>t!==focus&&actionable(t)));
     bind(focus,signature(focus?.result.display),true);
@@ -349,6 +356,7 @@ export function useTaskActions(props:Props) {
   return { connect, reload, enabled, features, selected, others, run, sync, edit, confirm, discard, resume, park, merge,
     failure:failure?.key===visibleKey?failure:undefined, recover,
     managing: enabled || !!selected, ready: !!shown && visible && shown.proposalId===ref?.proposalId,
+    previousPending, draftSynced: !!selected && !!visibleKey && persisted === visibleKey,
     syncing, activeEdit:selected?.result.display?.operation==="edit"?selected.result.display:undefined,
   };
 }

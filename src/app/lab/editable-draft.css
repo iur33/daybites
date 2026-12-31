@@ -33,6 +33,7 @@
 }
 .bite .food-shortcuts {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
@@ -227,3 +228,16 @@ button.food-apply {
   .bite .dock .ticket { max-height: max(170px, 100cqh - 220px); }
   .bite .dock:has(.draft-items) .draft-nutrients { display: none; }
 }
+
+.bite .review-window {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 13px;
+  color: #665e50;
+  background: #fff7e8;
+  border-radius: 12px;
+}
+.bite .review-window button { flex-shrink: 0; }

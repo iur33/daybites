@@ -2,14 +2,18 @@
 
 import math
 import re
+from datetime import date
+
+from .ledger_query import LedgerQuery, parse, question
+from .mentions import referenced_days
 
 FIELDS = {
-    "kcal": ("热量", "kcal", "热量|卡路里|大卡"),
+    "kcal": ("热量", "kcal", "热量|卡路里|大卡|千卡"),
     "carbs": ("碳水", "g", "碳水"),
     "protein": ("蛋白质", "g", "蛋白质|蛋白(?!粉)"),
     "fat": ("脂肪", "g", "脂肪"),
     "sodiumMg": ("钠", "mg", "钠"),
-    "fiberG": ("膳食纤维", "g", "纤维"),
+    "fiberG": ("膳食纤维", "g", "(?:膳食)?纤维"),
 }
 SOURCE = {
     "estimate": "估算",
@@ -17,12 +21,6 @@ SOURCE = {
     "official": "官网",
     "manual": "手动记录",
 }
-SKIP = re.compile(
-    "如果|假设|假如|可以吃|还能|建议|健康|怎么办|对身体|危险|有没有事|推荐|试算|补记|少记|修改|换成|改成|记上|帮我记|不要记|加上|移到|删掉|最近|这周|一周|几天|对比|目标|上限是多少|应该|可以吗|会不会"
-)
-QUERY = re.compile(
-    "为什么|怎么(会|这么|有)|多少|多高|哪[里些个道餐项]|来源|来自|合计|汇总|贡献|明细|分布|分析|怎么来的|这么[高多]|那么[多高]|算的|算出来|占比|排[行名]|超了|超标|查一下|看一下|看看"
-)
 
 
 def aggregate(nutritions):
@@ -62,39 +60,35 @@ def attribution(row, key, unit):
     return source + ("，未保留原换算基准" if row["source"] == "label" else "")
 
 
-def breakdown(text, day, entries, labels):
+def mentions_nutrient(text):
+    return any(re.search(pattern, text) for _, _, pattern in FIELDS.values())
+
+
+def breakdown(text, day, entries, labels, *, requested=False):
     """Respond only to supported ledger questions. Do not swallow meal/correction text."""
-    if SKIP.search(text) or not QUERY.search(text):
-        return None
-    keys = [k for k, (_, _, pattern) in FIELDS.items() if re.search(pattern, text)]
-    if not keys or re.search(
-        "对吗|准确|合理|要不要|能不能|能吃|可以喝|怎么吃|还剩|剩下|吃了.*[克份勺盒]|不对|喝了.*[盒杯瓶]",
-        text,
-    ):
-        return None
-    meals = [key for key, label in labels.items() if label in text]
-    rows = [
-        r
-        for r in entries
-        if r["day"] == day
-        and r["status"] == "recorded"
-        and (not meals or r["meal"] in meals)
-    ]
-    named = [r for r in rows if r["name"] in text]
-    if named:
-        rows = named
-    if not rows:
-        return {
-            "action": "keep",
-            "foods": [],
-            "reply": f"{day} 还没有符合条件的已确认记录。",
-        }
+    recorded = [r for r in entries if r["day"] == day and r["status"] == "recorded"]
+    plan = parse(text, recorded, labels, FIELDS, requested=requested)
+    if not isinstance(plan, LedgerQuery):
+        return plan
+    result = plan.project(recorded)
+    if not result:
+        return question(f"{day} 没有符合全部条件的已确认记录，请核对食物和餐次。")
+    rows, scope = result
+    keys, meals = plan.fields, plan.scope.meals
+    denominator = daily(scope)
     report = daily(rows)
     output = [day + " · " + "、".join(labels[k] for k in meals) if meals else day]
     for key in keys:
         title, unit, _ = FIELDS[key]
         total = report["totals"][key]
         missing = report["missing"][key]
+        if plan.operation == "difference":
+            if missing or denominator["missing"][key]:
+                output.append(f"{title}数据有缺失，差值未知。")
+            else:
+                a, b = total, denominator["totals"][key]
+                output.append(f"{title}相差 {format_value(abs(a - b))} {unit}")
+            continue
         known = "已知" if missing else ""
         output.append(
             f"{title}{known}合计 {format_value(total)} {unit}"
@@ -103,6 +97,14 @@ def breakdown(text, day, entries, labels):
         )
         if missing:
             output.append(f"{missing} 项缺失，未按 0 计算。")
+        base = denominator["totals"][key]
+        complete = not denominator["missing"][key] and bool(base)
+        if plan.operation == "share":
+            output.append(
+                f"占{title}总量 {format_value(base)} {unit} 的 {total / base:.1%}"
+                if complete
+                else "总量为零或有缺失，无法计算占比。"
+            )
         ranked = sorted(
             rows,
             key=lambda e: (
@@ -115,8 +117,10 @@ def breakdown(text, day, entries, labels):
             contribution = (
                 f"{format_value(amount)} {unit}" if amount is not None else "未知"
             )
-            if total and amount is not None:
-                contribution += f"（{amount / total:.1%}）"
+            if complete and (
+                len(rows) > 1 or (plan.operation == "sum" and not plan.scope.names)
+            ):
+                contribution += f"（{amount / base:.1%}）"
             weight = f" {r['amount']:g} {r['unit']}" if r.get("amount") else ""
             output.append(
                 f"{labels[r['meal']]} · {r['name']}{weight}　{contribution} · {attribution(r, key, unit)}"
@@ -133,3 +137,27 @@ def breakdown(text, day, entries, labels):
         "reply": "\n".join(output),
         "metrics": report,
     }
+
+
+def preview_summary(text, entries, changes, day, labels):
+    """Resolve relative scopes only from simulated edits, never from a model total."""
+    references = [pair["after"] or pair["before"] for pair in changes]
+    if "这餐" in text or "这顿" in text:
+        meals = {r["meal"] for r in references}
+        if len(meals) != 1:
+            return None
+        text = text.replace("这餐", labels[next(iter(meals))]).replace(
+            "这顿", labels[next(iter(meals))]
+        )
+    days = {d.isoformat() for d in referenced_days(text, date.fromisoformat(day))}
+    if not days:
+        days = {r["day"] for r in references}
+    if len(days) != 1:
+        return None
+    day = next(iter(days))
+    if not mentions_nutrient(text):
+        text += "热量"
+    result = breakdown(text, day, entries, labels, requested=True)
+    if not result or "metrics" not in result:
+        return None
+    return "按预览计算，尚未入账\n" + result["reply"]

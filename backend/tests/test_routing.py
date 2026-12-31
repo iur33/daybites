@@ -944,14 +944,20 @@ def test_unmatched_name_requires_a_real_selection_and_retains_grams(menu):
 
 
 @pytest.mark.parametrize(
-    ("text", "kind"), [("八十克", "grams"), ("其实要算到晚餐", "move")]
+    ("text", "kind", "expected_calls"),
+    [
+        ("八十克", "grams", 0),
+        ("这碗之前看错了，刚核对过是八十克", "grams", 1),
+        ("其实要算到晚餐", "move", 1),
+    ],
 )
-def test_freeform_answer_keeps_the_bound_row(menu, text, kind):
+def test_freeform_answer_keeps_the_bound_row(menu, text, kind, expected_calls):
     c, _, _, q, _, calls = menu
     pending = send(c, "午餐米饭改一下")
-    q.append([correction(kind)])
+    if expected_calls:
+        q.append([correction(kind)])
     t = send(c, text, pending)
-    assert len(calls) == 1
+    assert len(calls) == expected_calls
     row = display(t)["rows"][0]
     assert row["before"]["name"] == "米饭"
     assert row["after"]["amount"] == (80 if kind == "grams" else 100)

@@ -131,10 +131,10 @@ test("克重编辑按原始基准换算，份量和毫升有据可查", async ()
     },
   });
   assert.equal(milk.amount, 500);
-  assert.equal(milk.unit, "g");
+  assert.equal(milk.unit, "mL");
 });
 
-test("按盒或毫升保留容量，明确按克输入时按克换算", async () => {
+test("按盒或毫升保留容量，只有容量标签时不套用克重", async () => {
   const product = {
     id: "milk",
     category: "drink" as const,
@@ -148,24 +148,28 @@ test("按盒或毫升保留容量，明确按克输入时按克换算", async ()
       nutrition: { ...emptyNutrition, kcal: 60, protein: 3 },
     },
   };
-  for (const text of ["一盒纯牛奶", "纯牛奶250克", "250ml纯牛奶"]) {
+  for (const text of ["一盒纯牛奶", "250ml纯牛奶"]) {
     const f = metricFood(
       (await fast(text, "breakfast", { ...today, products: [product] }))!
         .foods[0],
     );
-    const unit = text.includes("克") ? "g" : "mL";
-    assert.equal(f.unit, unit);
+    assert.equal(f.unit, "mL");
     assert.equal(f.amount, 250);
-    assert.equal(f.basis?.unit, unit);
+    assert.equal(f.basis?.unit, "mL");
     assert.equal(nextAmount(f, 200).nutrition.kcal, 120);
     assert.equal(nextAmount(f, 200).nutrition.protein, 6);
     assert.equal(product.basis.unit, "mL");
   }
-  for (const text of ["一杯美式", "一瓶矿泉水", "牛奶250g"]) {
-    assert.equal(
-      metricFood((await fast(text, "breakfast", today))!.foods[0]).unit,
-      "g",
-    );
+  const mismatch = await fast("纯牛奶250克", "breakfast", { ...today, products: [product] });
+  assert.deepEqual(mismatch?.foods, []);
+  assert.match(mismatch!.reply, /mL/);
+  assert.equal(product.basis.unit, "mL");
+  assert.equal(await fast("牛奶250g", "breakfast", today), undefined);
+  for (const text of ["一杯美式", "一瓶矿泉水", "牛奶250mL", "牛奶"]) {
+    const food = metricFood((await fast(text, "breakfast", today))!.foods[0]);
+    assert.equal(food.unit, "mL");
+    assert.equal(food.basis?.unit, "mL");
+    assert.equal(food.amount, text.includes("瓶") ? 500 : 250);
   }
 });
 

@@ -3,6 +3,10 @@
 from datetime import date
 
 import pytest
+from test_agent import DAY
+from test_runtime_web import TURNS, confirm, draft, propose, query, show
+from test_web import LEDGER, SESSION
+
 from daybites.agent.food_reference import apply_catalog, reference_query, serving
 from daybites.domain.catalog import Portion
 from daybites.domain.journal import empty
@@ -10,9 +14,6 @@ from daybites.infrastructure.catalog import catalog
 from daybites.infrastructure.catalog_names import RECIPES, VARIANTS
 from daybites.schema import Nutrition, Snapshot
 from daybites.tools import Search, Session
-from test_agent import DAY
-from test_runtime_web import TURNS, confirm, draft, propose, query, show
-from test_web import LEDGER, SESSION
 
 API = "/api/food-catalog"
 

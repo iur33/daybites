@@ -6,6 +6,11 @@ test("单餐句尾的明确餐次优先于时间，否定、问句和多餐不�
   assert.equal(inferMeal("水果和蛋白粉，算是加餐吧", [], 19), "snack");
   assert.equal(inferMeal("面包记作早餐。", [], 21), "breakfast");
   assert.equal(statedMeal("水果不要算作晚餐"), undefined);
+  assert.equal(inferMeal("又吃了一片面包当夜宵", [], 12), "snack");
+  assert.equal(statedMeal("两颗鸡蛋当早餐"), "breakfast");
+  assert.equal(statedMeal("不拿水果当早餐"), undefined);
+  assert.equal(statedMeal("不加糖牛奶当早饭"), "breakfast");
+  assert.equal(statedMeal("能不能拿牛奶当晚餐？"), undefined);
   assert.equal(statedMeal("水果算是晚餐吗？"), undefined);
   assert.equal(statedMeal("午餐米饭，水果记为加餐"), "lunch");
 });

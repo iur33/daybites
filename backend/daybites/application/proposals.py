@@ -18,10 +18,12 @@ from agent_core.state import view
 from ..agent.continuity import bind_edit, reference
 from ..agent.intent import Sample
 from ..agent.pack import PACK, VERSION
-from ..agent.routing import restriction
+from ..agent.turn_plan import restriction
+from ..context import MEALS
 from ..domain.confirmation import check
 from ..domain.draft import pin_origin, visible
 from ..domain.journal import uid, uuid, valid_day
+from ..domain.nutrition import preview_summary
 from ..domain.preview import change_text, day_guards, describe_save, diff
 from ..infrastructure.accounts import today
 from ..infrastructure.conversation import exchange, store_exchange
@@ -85,7 +87,17 @@ def edit_command(user, edit, display, window):
     return command
 
 
-def prepare(user, window, *, draft=None, edit=None, details=None, workspace=None):
+def prepare(
+    user,
+    window,
+    *,
+    draft=None,
+    edit=None,
+    details=None,
+    workspace=None,
+    followup="",
+    stats=None,
+):
     display = deepcopy(details or {})
     private = {}
     if draft:
@@ -124,6 +136,13 @@ def prepare(user, window, *, draft=None, edit=None, details=None, workspace=None
         display["reply"] = display.get("reply") or "待确认 · " + describe_save(
             [r["after"] for r in rows]
         )
+    if followup:
+        summary = preview_summary(followup, after["entries"], rows, window, MEALS)
+        display["reply"] += "\n" + (
+            summary or "未计算后续问题，请说明要汇总的日期、餐次和营养项。"
+        )
+        if stats is not None:
+            stats["summaryCompleted"] = int(summary is not None)
     display.update(rows=rows, affectedDays=days)
     if duplicates:
         display["duplicates"] = duplicates
@@ -262,6 +281,7 @@ def manual(scope, intent):
         return view(run.task)
     task = rt.start(actor, run.task)
     out = proposals[0]
+
     def publish(tx, final):
         persist(scope, tx, final, out)
         if intent.merge:

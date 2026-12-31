@@ -4,18 +4,20 @@ import re
 from typing import TypedDict
 
 from ..context import MEALS
+from ..domain.amounts import METRIC, UNIT, normalize_amounts
 from ..domain.journal import recorded
+from ..domain.units import UNIT_NAME
 from ..tools import records
 from .continuity import Continuation, clarify, option_label, reference
 from .legacy_followup import keep
 from .routing import Missing
 from .utterance import (
-    GRAMS,
     REPLACE,
     Quantity,
     compact,
     matched,
     meal_text,
+    needs_meal,
     quantity,
     source_meals,
 )
@@ -33,15 +35,38 @@ SCOPE_ONLY = re.compile(
 )
 
 
+EXTREME = re.compile(
+    r"(?:原来|开始|之前)?(?:的)?(?:[份分]量|重量|克数)?(?:最|比较|更|较)([大小轻重多少])"
+    r"(?:的)?(?:那|这)?(?:一)?(?:份|项|条|个|碗|盘)?"
+)
+POLITE_SELECTOR = re.compile(
+    r"^(?:请|麻烦|帮我|能否|可以|能不能|可不可以|把|将|我选|就要|就选|挑选|挑|选中|选|取){1,6}"
+    r"(?=第|最|原来|之前|开始|前|后|[份分]量|重量|克数|比较|更|较|\d)"
+)
+
+
+def select_extreme(pairs, direction):
+    values = [r["amount"] for _, r in pairs]
+    if len({r["unit"] for _, r in pairs}) != 1 or not all(values):
+        return []
+    value = (max if direction in "大重多" else min)(values)
+    return [p for p in pairs if p[1]["amount"] == value]
+
+
 def select_target(pairs, text):
     """Consume only the selector. Any remainder is a separate instruction."""
-    text = meal_text(text).rstrip("?")
-    if weight := GRAMS.match(text):
-        end = LABEL_SUFFIX.match(text, weight.end()).end()
+    text = normalize_amounts(meal_text(text)).rstrip("?")
+    text = POLITE_SELECTOR.sub("", text).rstrip("吗吧呢啊呀")
+    if extreme := EXTREME.match(text):
+        selected = select_extreme(pairs, extreme[1])
+        end = extreme.end()
+    elif measure := METRIC.match(text):
+        end = LABEL_SUFFIX.match(text, measure.end()).end()
         selected = [
             pair
             for pair in pairs
-            if pair[1]["unit"] == "g" and pair[1]["amount"] == float(weight[1])
+            if pair[1]["unit"] == UNIT[measure[2].lower()]
+            and pair[1]["amount"] == float(measure[1])
         ]
     elif (position := POSITION.match(text)) and (
         position.end() == len(text)
@@ -81,7 +106,35 @@ def select_target(pairs, text):
             return selected, text
         end = LABEL_SUFFIX.match(text, len(prefix)).end()
     remainder = text[end:].lstrip(",")
+    if selected and re.fullmatch("(?:以外|之外)的(?:那一?份|那项|那个)", remainder):
+        return [p for p in pairs if p not in selected], ""
     return selected, "" if RESUME.fullmatch(remainder) else remainder
+
+
+# A selector followed by a separate, whole-ledger question is not consent to
+# apply the pending edit. Leave questions about the selected item in context.
+INTERJECTION = re.compile(
+    r"^(?:但(?:是)?|不过|另外|顺便|同时|然后|也|我|还|想|请|帮我|先|再|问一下|问问|,)+"
+)
+TOTAL_SCOPE = re.compile(
+    r"全天|一整天|今天|今日|账本|合计|一共|总共|总量|总计|总(?:热量|蛋白|碳水|脂肪|钠|膳食纤维)"
+)
+
+
+def independent_total(pairs, text):
+    """Extract an independent aggregate only after a unique, verified choice."""
+    choice, sep, question = compact(text).partition(",")
+    if not sep or not (lead := INTERJECTION.match(question)):
+        return None
+    followup = question[lead.end() :]
+    if not TOTAL_SCOPE.search(followup) or re.search(
+        "这|那|它|单独|只算|刚才|之前|原来|如果|草稿|预览|[改调挪移删]", followup
+    ):
+        return None
+    selected, remainder = select_target(pairs, choice)
+    if len(selected) == 1 and not remainder:
+        return followup
+    return None
 
 
 def ref_for(row, state):
@@ -124,7 +177,9 @@ def question_from(workspace):
 
 def offer_choices(result, field, rows):
     """Publish labels in the same order as the server-owned references."""
-    if field == "scope":
+    if field == "meal" and len(rows) == 1:
+        result["mealFrom"] = rows[0]["meal"]
+    elif field == "scope":
         result["editChoices"] = "scope"
     elif field == "target" and 1 < len(rows) <= 12:
         result["editChoices"] = [option_label(row) for row in rows]
@@ -139,6 +194,7 @@ def ask_for(field: Missing, pairs, q=None, instruction="", *, route):
     )
     if route:
         route.stats["missing"] = field
+    if route or (q and q.get("unit") == "mL"):
         waiting = {"editQuestion": pending}
     elif q and q["kind"] == "fraction":
         waiting = {"halfTargets": refs}
@@ -159,34 +215,47 @@ def question_prompt(field, pairs):
         return clarify(pairs) + "可回复序号、原份量、菜名或餐次。"
     row = pairs[0][1]
     label = MEALS[row["meal"]] + "的" + row["name"]
+    if field == "name":
+        return f"{label}想改成什么名字？请回复「改名为」加上新名称。只改名称，原份量和营养不变。"
+    if field == "meal":
+        return f"{label}要移到哪一餐？可回复早餐、午餐、晚餐或加餐，账本未变。"
     if field == "target":
         return f"你指的是{label}吗？请回复菜名或序号 1，账本未变。"
     if field == "total":
         return f"{label}的配料已经算在原来的总重里吗？也可以直接说这道菜的总重。"
-    if row["unit"] != "g" or not row["amount"]:
+    unit = UNIT_NAME.get(row["unit"])
+    if not unit or not row["amount"]:
         return f"{label}按{row['unit']}记录，请说明要怎么调整。"
-    return f"{label}当前是 {row['amount']:g} 克。想改成多少克，还是要改别的内容？"
+    return (
+        f"{label}当前是 {row['amount']:g} {unit}。想改成多少{unit}，还是要改别的内容？"
+    )
 
 
 def missing_field(route, result):
     """The model may name a slot, but only real alternatives justify a choice."""
     slot = result.pop("missing", None)
     reply = result.get("reply", "")
-    if not slot and not re.search(r"[？?]|多少克|哪[项份一道]", reply):
+    if not slot and not re.search(r"[？?]|多少(?:克|毫升)|哪[项份一道]", reply):
         return None
     if len(route.candidates) > 1:
         return "target"
+    if route.candidates and needs_meal(route.instruction or route.text):
+        return "meal"
     if route.answering == "total" or REPLACE.search(route.instruction or route.text):
         return "total"
     if slot in ("target", "amount", "total"):
         return slot
-    if route.correction and re.search("多少克|实际吃|份量|重量", reply):
+    if route.correction and re.search(
+        "多少(?:克|毫升)|实际[吃喝]|份量|重量|容量", reply
+    ):
         return "amount"
     return None
 
 
 def remember_question(route, result, state, ctx, execution):
     if route.readonly or route.draft or result.get("action") != "keep":
+        return
+    if route.rejected and not route.has_edit_evidence:
         return
     missing = missing_field(route, result)
     if not route.candidates:

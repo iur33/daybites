@@ -117,7 +117,7 @@ main,header>div{width:min(1460px,94%);margin:auto}header{border-bottom:1px solid
 <div class="hostNote" aria-live="polite"><b id="hostTitle"></b><p id="hostDetail"></p></div>
 </details>
 <details class="words" id="terms"><summary>第一次接触这些概念？打开术语速查</summary><section></section></details>
-<div class="row foot"><span><b>读图提示</b>　每个方框是一项职责，多个方框可以运行在同一个服务里。</span><span id="snapshot">2026.12.26　·　V2 已向全部账号开放，图中为示例数据</span></div>
+<div class="row foot"><span><b>读图提示</b>　每个方框是一项职责，多个方框可以运行在同一个服务里。</span><span id="snapshot">2026.12.31　·　V2 对话流程，图中为示例数据</span></div>
 </main>
 <noscript>请允许浏览器运行本地脚本以查看交互图。本文件无需联网。</noscript>
 <script>
@@ -149,14 +149,14 @@ const paths={
 function icon(key,size=20){return '<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true"><path d="'+paths[key]+'"/></svg>'}
 // 标题、摘要、英文、图标、配色、说明、示例、关联模块、代码入口、阶段
 const info={
-  ui:['用户端','输入、展示、确认','Next.js / React','phone','a','这是你打开的食迹页面。它把文字、照片和点击动作送到服务器，展示计算结果。重新打开页面时，可以按任务编号查询刚才进行到哪一步。','发一张餐后照，看到的是“原来 400 克，预计吃了 300 克”的预览。改动前，还能修改份量或取消。',['api','preview','task'],'src/app/lab/Chat.tsx','app'],
+  ui:['用户端','输入、展示、确认','Next.js / React','phone','a','这是你打开的食迹页面。它把文字、照片和点击动作送到服务器，展示计算结果。重新打开页面时，可以按任务编号查询刚才进行到哪一步。','选图就会自动识别，输入区预填可编辑草稿。可以改份量、补菜或重置。确认后才入账。',['api','preview','task'],'src/app/lab/Chat.tsx','app'],
   api:['接入层','核对身份与请求','FastAPI / HTTP','gate','a','API 是前端与服务端约定好的沟通方式。接入层先核对是谁、从哪来、格式是否正确，再把请求交给应用。','两个人都发“刚刚那碗面”，各自只会查到自己账号下的记录。过期的登录状态需要重新验证。',['app','tool'],'backend/daybites/web/runtime_api.py','app'],
   app:['应用层','组织一次操作','Application service','layers','a','把一次用户动作变成系统能执行的请求。它负责把登录账号、当前任务、业务规则和存储连接起来，决定是读数据、继续任务，还是提交已确认的修改。','用户只问“今天的钠来自哪几样”，应用取出当天记录并返回汇总，整条路径都不用写账。',['core','commit','domain'],'backend/daybites/application/turns.py','app'],
   core:['智能体运行框架','通用执行内核','Agent Harness','cpu','b','Harness 是围绕模型的一套程序。它记住任务做到哪了，挑选本轮需要的资料，安排可用工具，再检查结果。即使换一个模型，这些步骤仍由程序负责。','你说“刚才那碗面改成 300 克”。框架负责找回任务、核对记录和准备预览。食迹的规则负责计算热量，最终写入由应用层执行。',['task','context','plan','domain'],'backend/agent_core/','kernel'],
   task:['任务状态','记住在办哪件事','Task · Turn · Version','task','b','一次对话可以包含多个任务。每发一次消息算一轮。同一任务有稳定编号，每次更新都有版本号。这样既能接上短回复，也能识别过时的操作。','“不是剩 100 克，是剩 80 克”会产生新预览。旧页面里按 100 克算的确认按钮不能再修改这条记录。',['checkpoint','preview','commit'],'backend/agent_core/state.py · runtime.py','kernel'],
-  context:['上下文','挑选本轮证据','Context · Evidence','context','b','上下文就是模型这一次实际能看到的材料。程序按账号、任务、时间和长度挑选相关文字与记录，给不同来源标上出处。','平时沿用照片解析文字。你要求“再看看米饭有多少”，模型可申请复查相关照片。被拒绝、失效或不属于你的照片不能取用。',['tool','domain','model'],'backend/agent_core/context.py','kernel'],
+  context:['上下文','挑选本轮证据','Context · Evidence','context','b','上下文就是模型这一次实际能看到的材料。程序按账号、任务、时间和长度挑选相关文字与记录，给不同来源标上出处。','追问默认用解析文字。要复查一组旧照片，先点“引用原图追问”，再选“复查原图并发送”。授权只限本轮。',['tool','domain','model'],'backend/agent_core/context.py','kernel'],
   plan:['执行计划','排顺序、并行处理','Plan · DAG','plan','b','有些步骤必须等前一步完成，有些可以同时做。把这种先后关系画成没有环的箭头图，就叫 DAG。程序还会给步骤设定并发数、超时和重试上限。','“两勺蛋白粉一盒牛奶”先由模型拆成两项，再分别查规格。已能精确换算的项目直接算，需要估算的独立项目可并行执行。',['tool','model','check'],'backend/agent_core/execution.py','kernel'],
-  tool:['工具与权限','限定能查什么','Tool registry · Budget','tool','b','工具是程序开放给模型的有限功能，例如查记录或复看一组图片。程序核对参数、权限和剩余调用次数，工具只返回资料或建议。','模型可以请求查看某一餐的照片。服务器核对所属账号和可用时间后才取图。写入账本的能力没有交给模型。',['context','model','commit'],'backend/agent_core/execution.py · gateway.py','kernel'],
+  tool:['工具与权限','限定能查什么','Tool registry · Budget','tool','b','工具是程序开放给模型的有限功能，例如查记录、查食物库或提出修改预览。程序核对参数、权限和剩余调用次数。','用户明确授权后，服务器核对账号、日期和有效期才能复查旧图。模型不能自行取图，也不能直接写入账本。',['context','model','commit'],'backend/agent_core/execution.py · gateway.py','kernel'],
   check:['结果校验','拦住不合理的结果','Verification','check','b','先检查返回数据能否读懂，再核对来源、单位和业务约束。检查失败就修正、询问缺失信息或安全停止，避免让错误结果进入可确认状态。','模型估了一盒 250 毫升，个人食品库却明确写着每盒 200 毫升。没有其他数量说明时，按库中规格重算。',['domain','preview','context'],'backend/agent_core/verification.py','kernel'],
   checkpoint:['恢复与重试','断线后接着办','Checkpoint · Replay','checkpoint','b','检查点是程序保存的一段进度。重新连接先查已有结果，能复用就不用重复执行。对存在副作用的步骤，还要检查有没有成功回执。','已确认后网络中断，再次打开可读回成功结果。一次请求即使发送两遍，也只应生成一份账本变更。',['task','commit','db'],'backend/agent_core/checkpoints.py · runtime.py','kernel'],
   domain:['食迹规则','营养与份量','Domain pack','rule','c','这里定义食迹特有的知识。比如如何把一盒换成毫升，如何解释餐前和餐后照片，怎样处理数值未知的营养项。换成另一个应用时，可替换这一部分。','库中每盒 200 毫升，每 100 毫升 33.2 千卡，一盒就是 66.4 千卡。用户明确说喝了 150 毫升时，按 150 毫升算。',['core','check','db'],'backend/daybites/domain/serving.py · nutrition.py','domain'],
@@ -166,12 +166,12 @@ const info={
   commit:['写入服务','核对版本、只写一次','Transaction · Idempotency','commit','e','由受信程序复核身份、提案和账本是否有变化。账本修改与成功回执在同一笔事务里完成，一起成功或一起撤销。相同确认重发只会得到原来的结果，这叫幂等。','手机点了确认，电脑又发了一次相同请求，账本只改一次。如果原记录已被手工改过，就先重新核对，避免覆盖。',['db','checkpoint','preview'],'backend/daybites/application/ledger_commands.py','app'],
   db:['持久化存储','账本、任务、回执','SQLite · Storage','db','e','程序退出后仍然保留所需数据。账本记录最终结果，任务记录过程，回执说明一次修改是否已成功。临时照片受单独的访问和过期规则约束。','重新登录可以查到已保存的记录。即使临时照片过期，已确认的餐次也不会随图片一起消失。',['commit','checkpoint','context'],'backend/runtime_adapters/storage.py · backend/daybites/infrastructure/','adapter']
 };
-const phases={kernel:'第一阶段 · 通用内核已通过隔离验证',app:'第二阶段 · 新版已向全部账号开放',domain:'第二阶段 · 食迹规则可独立启停',adapter:'共用组件 · 存储、模型与验证工具'};
+const phases={kernel:'通用内核 · 管理任务、权限和预算',app:'应用服务 · 连接用户操作与对话任务',domain:'食迹规则 · 管理份量、营养和账本',adapter:'共用组件 · 存储、模型与验证工具'};
 const stories={
   meal:[
     ['ui','输入“两勺蛋白粉一盒牛奶”，开始一条早餐记录。'],
     ['api','核对当前登录账号，确保只查自己的食品库。'],
-    ['plan','模型先把整句话拆成两项，程序再分别安排处理。'],
+    ['plan','两种食物的份量都说清了，可以拆开处理。只给一个总重时，保留整句。'],
     ['domain','蛋白粉每勺 30 克，两勺共 60 克。牛奶每盒 200 毫升。'],
     ['check','牛奶按 33.2 × 2 算得 66.4 千卡，不能沿用模型猜的 250 毫升。'],
     ['preview','合计 227.04 + 66.4 ≈ 293 千卡。看过日期和餐次后，点一次确认。'],
@@ -179,10 +179,10 @@ const stories={
     ['db','账本按两项保存。断线重连后，仍能查到同一份结果。']
   ],
   edit:[
-    ['ui','刚记完一碗 400 克的面。上传餐后照，说“还有这些没吃”。'],
+    ['ui','刚记了 400 克面。点“先裁剪”，选餐后照，附上“刚刚这一份的餐后剩余”再发送。'],
     ['task','找回刚才那条记录，绑定菜名、日期和餐次，不让用户重新填。'],
     ['context','带上原记录和本次餐后照。普通追问优先使用之前的解析文字。'],
-    ['tool','若要对比原图，只申请相关照片。用户拒绝或照片过期时不传图。'],
+    ['tool','本轮只用新图。复查旧图需另选照片并确认，撤回或过期后不发送旧图。'],
     ['model','假设模型估计剩下 100 克可食部分。这是估算，仍可手动修改。'],
     ['domain','按原记录计算 400 − 100 = 300 克。若改口说剩 80 克，就改为 400 − 80 = 320 克。'],
     ['preview','展示当前的修改预览。直接点确认即可，旧版本的确认按钮会失效。'],

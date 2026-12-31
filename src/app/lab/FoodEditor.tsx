@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { Search } from "lucide-react";
 import { Sheet } from "@/components/ui";
 import { fixedProducts } from "@/lib/dishes";
-import { asManual, blankFood, changeUnit, resizeFood, validServing } from "@/lib/draft-food";
+import { asManual, blankFood, changeUnit, replaceServing, resizeFood, validServing } from "@/lib/draft-food";
 import { categoryLabels, categorySchema, foodSchema, meals, trackedFields, unitSchema,
   weightLabels, weightSchema, type Food, type LedgerView, type Meal } from "@/lib/journal";
 import { foodBasis } from "@/lib/meal-assist";
@@ -27,17 +27,10 @@ export function FoodEditor({ initial, lookup, meal, view, close, apply }: Props)
   const amountStart = useRef<Food | undefined>(undefined);
   const [warning, setWarning] = useState("");
   const products = view.products ?? [];
-  const [editedNote, setEditedNote] = useState(false);
-
-  function manual() {
-    const next = asManual(food);
-    return editedNote ? { ...next, note: food.note } : next;
-  }
 
   function replace(next: Food) {
     showAmount(String(next.amount ?? ""));
-    setEditedNote(false);
-    setFood({ ...next, mealHint: food.mealHint, traceId: food.traceId });
+    setFood(replaceServing(food, next));
     setError("");
     setWarning("");
     setSearch(false);
@@ -63,7 +56,7 @@ export function FoodEditor({ initial, lookup, meal, view, close, apply }: Props)
         <label>食物名称
           <input autoComplete="off" required maxLength={100} value={food.name}
             onChange={e => {
-              setFood({ ...(food.amount ? manual() : food), name: e.target.value });
+              setFood({ ...(food.amount ? asManual(food) : food), name: e.target.value });
               if (food.amount) setWarning("改名会保留当前营养。更换食物或做法时，请重新查库或手动改数值。");
             }} />
         </label>
@@ -101,7 +94,7 @@ export function FoodEditor({ initial, lookup, meal, view, close, apply }: Props)
           {food.unit === "g" && <label>称重方式
             <select value={food.weight} onChange={e => {
               const weight = e.target.value as Food["weight"];
-              setFood({ ...manual(), weight });
+              setFood({ ...asManual(food), weight });
               setWarning(weight === "bone_in" ? "查库时请扣除骨头，手填营养只计实际吃下的部分。" :
                 "请重新核对生熟重对应的营养，原数值仍可编辑。");
             }}>
@@ -116,13 +109,13 @@ export function FoodEditor({ initial, lookup, meal, view, close, apply }: Props)
           {trackedFields.map(({ key, label, unit }) => <label key={key}>{label} ({unit})
             <input type="number" inputMode="decimal" placeholder="—" step="any" min="0" max="100000"
               value={food.nutrition[key] ?? ""}
-              onChange={e => setFood({ ...manual(),
+              onChange={e => setFood({ ...asManual(food),
                 nutrition: { ...food.nutrition, [key]: e.target.value === "" ? null : e.target.valueAsNumber } })} />
           </label>)}
         </div>
         <label>做法与备注
           <textarea rows={3} maxLength={300} value={food.note} placeholder="例如，鸡腿去皮，酱料只吃了一半"
-            onChange={e => { setEditedNote(true); setFood({ ...food, note: e.target.value }); }} />
+            onChange={e => setFood({ ...food, noteEdited: true, note: e.target.value })} />
         </label>
         <button type="submit" className="primary food-apply">{initial ? "更新草稿" : "添加到草稿"}</button>
       </form>}

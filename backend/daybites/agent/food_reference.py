@@ -3,10 +3,13 @@
 import re
 import unicodedata
 
-from ..domain.catalog import Portion, described_poultry, poultry
+from ..context import MEALS
+from ..domain.catalog import Portion
 from ..domain.journal import convert
+from ..domain.mentions import MEAL_ALIASES
 from ..domain.rice import is_plain_rice, reference_answer
 from ..domain.units import key
+from ..domain.variants import described_poultry, poultry
 from ..infrastructure.catalog import catalog
 from ..schema import Nutrition
 
@@ -126,7 +129,7 @@ def reference_query(text, state):
         )
         return f"按可食部分 {grams:g} 克列出参考做法，{values}。请核对具体条目和配料。"
     if parsed:
-        _, method, _, rest = parsed
+        method, rest = parsed.method, parsed.remainder
         if rest and not re.fullmatch("带骨|含骨|蜜汁|刷油|加油", rest):
             return None
         if "骨" in rest:
@@ -148,7 +151,7 @@ def needs_choice(name):
     if catalog().alternatives(name):
         return True
     if data := poultry(name):
-        _, method, _, rest = data
+        method, rest = data.method, data.remainder
         return bool(method and rest in ("", "含骨", "带骨", "带骨重", "蜜汁", "刷油"))
     return False
 
@@ -168,9 +171,28 @@ def pending_food(name, grams):
     }
 
 
+def relevant_habit(text, habits):
+    """Only bypass a saved preference when its meal scope is disjoint."""
+
+    def meals(raw):
+        for word, label in MEAL_ALIASES.items():
+            raw = raw.replace(word, label)
+        return {meal for meal in MEALS.values() if meal in raw}
+
+    requested = meals(text)
+    return any(
+        not requested or not (scope := meals(h)) or scope & requested for h in habits
+    )
+
+
 def catalog_meal(req, state):
     """A single meal with explicit gram weights. Never accept a partial list."""
-    if req.draft or req.photos or req.pendingEdit or state.get("habits"):
+    if (
+        req.draft
+        or req.photos
+        or req.pendingEdit
+        or relevant_habit(req.text, state.get("habits", []))
+    ):
         return None
     text = key(unicodedata.normalize("NFKC", req.text)).rstrip("。!")
     text = re.sub(

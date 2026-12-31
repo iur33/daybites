@@ -12,19 +12,28 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError, ValidationInfo, model_validator
 
+from .agent.action_evidence import explicit_resizes
 from .agent.food_reference import apply_catalog
 from .agent.routing import Intent
 from .agent.tool_loop import StopTools, ToolLoop
 from .bill import BillItem, bill_reply, share_range
 from .context import MARKER, MEALS, build, encode
+from .domain.intake import excluded_foods
 from .domain.rice import apply_meal_reference
 from .memory import habit_offer, personalize, verify_label
 from .model import Model, ModelError
 from .portion import Group, Measures, Portion, check_portions, photo_preview
-from .prompts import PHOTO_AUDIT, PHOTO_COVERAGE, PHOTO_DRAFT, PROMPTS, turn_prompt
+from .prompts import (
+    MEAL_AUDIT,
+    PHOTO_AUDIT,
+    PHOTO_COVERAGE,
+    PHOTO_DRAFT,
+    PROMPTS,
+    turn_prompt,
+)
 from .schema import Amount, Meal, Name, Number, Nutrition, Request, Snapshot
 from .tools import Session, records
-from .verification import repair, supplement
+from .verification import needs_item_review, repair, supplement, unit_conflicts
 
 Estimate = Number | tuple[Number, Number]
 
@@ -275,7 +284,7 @@ def bill_query(req):
         not req.draft
         and not req.photos
         and re.search(r"总量|整单|整桌|分摊|逐一对照|逐项估", req.text)
-        and re.search(r"%|％|百分之|\d+\s*/\s*\d+|逐一|逐项", req.text)
+        and re.search(r"%|％|分之|\d+\s*/\s*\d+|逐一|逐项", req.text)
         and not re.search("记入|记账|记下|录入|补记|改成|修改|替换|更新草稿", req.text)
     )
 
@@ -513,9 +522,22 @@ class MealTurn:
             return self.result(
                 "keep", "原草稿已保留。请指出要调整的菜和改法，账本未变。"
             )
+        if route and route.rejected and not route.has_edit_evidence:
+            return self.result(
+                "keep", "本次未修改账本。如需更正，请说明要改哪一项和怎么改。"
+            )
         reply = edit_question(self.req, self.state)
+        if route and route.instructions:
+            return self.result(
+                "keep",
+                "没能一起核对这些改动，未生成部分预览。请逐项确认原菜名和目标值，或分开发送。",
+            )
         if route and route.bound and route.answering == "total":
             reply = f"已保留{route.bound['name']}，这次没能核对整道菜的替换。请核对总重量，原记录未变。"
+        elif route and route.rejected == "wrong_operation":
+            reply = "没能完整核对要求的改动，未生成预览。请核对食物、餐次和要做的调整。"
+        elif route and route.rejected == "wrong_quantity":
+            reply = "份量与这次的要求对不上，账本未变。请确认最终份量。"
         elif route and route.rejected == "uncertain_intent":
             reply = "你想先看看影响，还是要预览修改？账本未变。"
         return self.result("keep", reply)
@@ -583,6 +605,21 @@ class MealTurn:
                 pred.action = "revise"
                 pred.rows = plan["rows"]
                 pred.revision = plan.get("revision")
+        if (
+            route
+            and loop.gateway
+            and not intent
+            and pred.action == "revise"
+            and not pred.foods
+            and ctx["允许查询后批量预览"]
+            and not ctx["允许改账"]
+            and self.policy.calls >= 2
+            and self.policy.rounds >= 2
+            and not session.attempted
+            and not route.stats.get("toolAttempts")
+            and (updates := explicit_resizes(route, pred.rows, pred.revision))
+        ):
+            await loop.preview_resizes(updates)
         if session.attempted or pred.action == "revise":
             return self.revision(pred, loop, ctx)
         if pred.action not in ("update", "clear"):
@@ -622,6 +659,7 @@ class MealTurn:
                     if route.candidates and target not in route.candidates:
                         return self.clarify(loop)
                     route.bind(target)
+                    route.photo_amount = amount
                     if not route.validate(preview, intent=self.intent):
                         return self.clarify(loop)
                     route.stats.update(path="photo", boundTarget=1)
@@ -739,13 +777,22 @@ class MealTurn:
                 req.text,
             )
         )
+        conflicts = (
+            unit_conflicts(req.text, pred.foods) if pred.action == "update" else {}
+        )
         if (
             recover
-            or (pred.action == "update" and (photos or multi or len(pred.foods) >= 3))
+            or conflicts
+            or (
+                pred.action == "update"
+                and (photos or multi or needs_item_review(pred.foods, req.draft))
+            )
             or (combine and pred.action == "keep")
         ):
             audit = "check"
             review_input = {"context": ctx, "初稿": json.loads(msg.content)}
+            if conflicts:
+                review_input["单位冲突（应使用的单位）"] = conflicts
             if recover:
                 # No model prose about earlier meals enters the second look.
                 # Reuse the normal verification budget instead of a third call.
@@ -775,7 +822,7 @@ class MealTurn:
                     review = await self.generate(
                         "audit",
                         messages(
-                            PROMPTS["evidenceAudit"]
+                            MEAL_AUDIT
                             + (PHOTO_AUDIT + PHOTO_COVERAGE if photos else "")
                             + (PHOTO_DRAFT if req.photo_draft else ""),
                             review_input,
@@ -791,6 +838,11 @@ class MealTurn:
                 else:
                     fixed = Prediction.model_validate(check)
                     if fixed.action == "update" and fixed.foods:
+                        units = {item.name: item.unit for item in fixed.foods}
+                        if unit_conflicts(req.text, fixed.foods) or any(
+                            units.get(k) != v for k, v in conflicts.items()
+                        ):
+                            raise ValueError("inconsistent serving unit")
                         fixed.hasLabel |= pred.hasLabel
                         fixed.safePhotos &= pred.safePhotos
                         if photos and not recover:
@@ -806,6 +858,12 @@ class MealTurn:
                         audit = "adjusted"
             except (TimeoutError, ModelError, ValueError, OverflowError):
                 audit = "check"
+        if conflicts and audit != "adjusted":
+            self.photo_text = ""
+            return Prediction(
+                foods=[],
+                reply="没能核对重量和容量。请补充食物名称及实际摄入的克数或毫升数。",
+            ), "check"
         if combine and (
             pred.action == "keep"
             or re.search("未计入|没计入|未记|未算|没算|未包含", pred.reply)
@@ -870,7 +928,7 @@ class MealTurn:
                 "keep",
                 "没能核对餐前和餐后的份量。可以回复「按图再估」，也可以补充哪道菜剩得最多。"
                 if len(req.photos) > 1 and not req.draft
-                else "份量证据不一致，请补充实际吃下的克数。",
+                else "份量证据不一致，请补充实际摄入的克数或毫升数。",
                 audit="check",
             )
         if pred.hasLabel:
@@ -899,6 +957,14 @@ class MealTurn:
                 food.update(partialSoup=True)
                 food["nutrition"]["sodiumMg"] = None
         if foods:
+            # Existing drafts reconcile rows individually. For a new proposal
+            # do not accept an inconsistent set or silently discard the rest.
+            if not req.draft and excluded_foods(req.text, [f["name"] for f in foods]):
+                return self.result(
+                    "keep",
+                    "识别结果包含你说不计入的食物，已暂缓生成草稿。请确认要记录的食物和份量。",
+                    audit="check",
+                )
             await supplement(foods, pred, state, self.ask)
         if re.search(
             "不保存|不要保存|不入库|不要入库|别记住|试算|不要记住|不加入|不要加入|别保存|别入库",

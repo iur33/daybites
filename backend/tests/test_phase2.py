@@ -240,6 +240,7 @@ def test_label():
         answer(hasLabel=True),
         OK,
         step("verifyLabel", **dict(LABEL, partialSoup=True)),
+        text="米饭吃了半包",
         photos=["/9j/"],
     ).json()
     assert data["offers"][0]["basis"]["nutrition"]["kcal"] == 100
@@ -335,11 +336,13 @@ def test_changed_snapshot():
         )
 
 
-def test_explicit_amount_over_label():
+@pytest.mark.parametrize("marked", [False, True])
+def test_explicit_amount_over_label(marked):
     data = run(
-        answer([dict(FOOD, explicitAmount=True)], hasLabel=True),
+        answer([dict(FOOD, explicitAmount=marked)], hasLabel=True),
         OK,
         step("verifyLabel", **LABEL),
+        text="米饭100克",
         photos=["/9j/"],
     ).json()
     assert data["foods"][0]["amount"] == 100

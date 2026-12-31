@@ -22,26 +22,29 @@ if __name__ == "__main__":
         os.environ["DAYBITES_PUBLIC_ORIGIN"] = f"http://127.0.0.1:{web_port}"
         store = Sandbox(Path(folder))
         # Use the normal account path, then seed predictable codes in this scratch DB only.
-        for i in range(33):
+        for i in range(44):
             provision(store, f"fixture-{i}", admin=i == 18)
         with store.transaction() as db:
             db.executemany(
                 "UPDATE accounts SET login_hash=? WHERE owner=(SELECT owner FROM profiles WHERE name=?)",
                 [
                     (login_hash(f"daybites-local-test-only-{i}"), f"fixture-{i}")
-                    for i in range(33)
+                    for i in range(44)
                 ],
             )
         flags = None
         model = None
         if os.getenv("DAYBITES_TEST_RUNTIME") == "2":
-            from tests.e2e_provider import Fixture
             from daybites.infrastructure.site_model import PROVIDER_KEYS, WEB_PROVIDERS
+            from tests.e2e_provider import Fixture
 
             # Advertise a configured site to the client. Fixture handles all calls.
             provider = WEB_PROVIDERS[0]
-            os.environ.update(DAYBITES_PY_LIVE="1", DAYBITES_PY_PROVIDER=provider,
-                              DAYBITES_PY_MODEL="fixture")
+            os.environ.update(
+                DAYBITES_PY_LIVE="1",
+                DAYBITES_PY_PROVIDER=provider,
+                DAYBITES_PY_MODEL="fixture",
+            )
             os.environ[PROVIDER_KEYS[provider]] = "fixture-only"
             model = Fixture
             flags = {

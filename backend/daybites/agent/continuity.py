@@ -8,6 +8,7 @@ from agent_core.contracts import Fault, fingerprint
 
 from ..context import MEALS
 from ..domain.journal import recorded
+from ..domain.units import single_resize
 from ..tools import Session, records
 
 
@@ -33,25 +34,18 @@ def stable_rows(refs, state, ctx):
 
 
 def bind_edit(state, command, rows):
-    """Only a single grams resize can be continued as a quantity correction."""
-    if len(rows) != 1 or not rows[0]["after"]:
+    """Keep one visible, same-unit resize bound to the original row."""
+    if len(command["entryIds"]) != 1 or not single_resize(rows, command["revision"]):
         return {}
     a, b = rows[0]["before"], rows[0]["after"]
-    if (
-        any(a[k] != b[k] for k in ("name", "day", "meal", "unit"))
-        or a["unit"] != "g"
-        or a["amount"] == b["amount"]
-    ):
-        return {}
-    if (
-        command["revision"]["op"] not in ("batch", "grams")
-        or len(command["entryIds"]) != 1
-    ):
-        return {}
     old = next(
         e for e in recorded(state, a["day"]) if e["id"] == command["entryIds"][0]
     )
-    return {"targets": [reference(old)], "proposedGrams": b["amount"]}
+    return {"targets": [reference(old)], "proposedAmount": b["amount"]}
+
+
+def proposed_amount(workspace):
+    return workspace.get("proposedAmount", workspace.get("proposedGrams"))
 
 
 NO_ACTION = re.compile(
@@ -63,11 +57,11 @@ PREVIEW = re.compile(
 QUANTITY = re.compile(
     r"(?:(?:确认|确定),?)?(?:(?:不过|但是|但|其实|我|一共|这次|刚才|那就|那碗|只|还|直接|请|帮我),?)*"
     r"(?:现在|目前)?(?:想要?|要)?"
-    r"(?P<mode>剩下了?|剩余|剩了?|没吃|吃了?|吃下了?|实际吃了?|改为|改到|改成|调(?:整)?[为到]|实际)"
-    r"(?:是|约|大概|大约)?(?P<grams>\d{1,6}(?:\.\d{1,3})?)(?:克|g)(?:吧|了)?",
+    r"(?P<mode>剩下了?|剩余|剩了?|没[吃喝]|[吃喝]了?|[吃喝]下了?|实际[吃喝]了?|改为|改到|改成|调(?:整)?[为到]|实际)"
+    r"(?:是|约|大概|大约)?(?P<amount>\d{1,6}(?:\.\d{1,3})?)(?:克|g|毫升|ml)(?:吧|了)?",
     re.IGNORECASE,
 )
-AMOUNT_ONLY = re.compile(r"(\d{1,6}(?:\.\d{1,3})?)(?:克|g)", re.IGNORECASE)
+AMOUNT_ONLY = re.compile(r"(\d{1,6}(?:\.\d{1,3})?)(?:克|g|毫升|ml)", re.IGNORECASE)
 
 
 @dataclass

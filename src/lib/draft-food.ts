@@ -11,13 +11,32 @@ export function blankFood(name = ""): Food {
   };
 }
 
+// Older drafts record the source but have no editor flag. An explicitly
+// cleared note also wins over a new estimate.
+function userNote(food: Food): Pick<Food, "note" | "noteEdited"> | undefined {
+  if (food.noteEdited || (food.source === "manual" && food.note)) {
+    return { note: food.note, noteEdited: true };
+  }
+}
+
 // Changing a number breaks the link to a label or recipe. A stale basis must
 // never silently overwrite the edited nutrition when the server validates it.
 export function asManual(food: Food): Food {
   return {
     ...blankFood(food.name), unit: food.unit, amount: food.amount, weight: food.weight,
     category: food.category, mealHint: food.mealHint, traceId: food.traceId,
-    nutrition: food.nutrition, note: food.source === "manual" ? food.note : "",
+    nutrition: food.nutrition, ...userNote(food),
+  };
+}
+
+// Editing the same serving retains its user note. A different lookup must
+// not inherit remarks about the previous food.
+export function replaceServing(food: Food, next: Food): Food {
+  const sameItem = food.name === next.name ||
+    (!!food.catalog && food.catalog.code === next.catalog?.code);
+  return {
+    ...next, mealHint: food.mealHint, traceId: food.traceId,
+    ...(sameItem ? userNote(food) : undefined),
   };
 }
 

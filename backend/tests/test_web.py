@@ -670,13 +670,13 @@ def test_photo_text_and_same_name_correction(web, monkeypatch):
         .raise_for_status()
         .json()
     )
-    turn = dict(
-        day=DAY,
-        id=first["photoTurn"],
-        ask="猪肉50g",
-        answer="请核对",
-        photoText=first["photoText"],
-    )
+    turn = {
+        "day": DAY,
+        "id": first["photoTurn"],
+        "ask": "猪肉50g",
+        "answer": "请核对",
+        "photoText": first["photoText"],
+    }
     c.post(CHAT, json=turn).raise_for_status()
     c.post(LEDGER, json=save(*first["foods"])).raise_for_status()
     assert (
@@ -726,12 +726,12 @@ def test_photo_text_and_same_name_correction(web, monkeypatch):
     assert c.post(LAB, data=form(retryPhotoTurn=turn["id"])).status_code == 404
 
 
-MILK = dict(name="暮悠脱脂纯牛奶", aliases=["牛奶"], category="drink", source="label",
-            basis=dict(amount=100, unit="mL", portion=dict(unit="盒", size=200),
-                       nutrition=dict(kcal=33.2, protein=3.2, carbs=5, fat=0, sodiumMg=50)))
-POWDER = dict(name="蛋白粉", aliases=[], category="supplement", source="label",
-              basis=dict(amount=100, unit="g", portion=dict(unit="勺", size=30),
-                         nutrition=dict(kcal=378.4, protein=73, carbs=16.2, fat=1.8, sodiumMg=101)))
+MILK = {"name": "暮悠脱脂纯牛奶", "aliases": ["牛奶"], "category": "drink", "source": "label",
+            "basis": {"amount": 100, "unit": "mL", "portion": {"unit": "盒", "size": 200},
+                       "nutrition": {"kcal": 33.2, "protein": 3.2, "carbs": 5, "fat": 0, "sodiumMg": 50}}}
+POWDER = {"name": "蛋白粉", "aliases": [], "category": "supplement", "source": "label",
+              "basis": {"amount": 100, "unit": "g", "portion": {"unit": "勺", "size": 30},
+                         "nutrition": {"kcal": 378.4, "protein": 73, "carbs": 16.2, "fat": 1.8, "sodiumMg": 101}}}
 
 
 def test_packaged_meal_single_and_parallel(web, monkeypatch):
@@ -763,7 +763,7 @@ def test_packaged_meal_single_and_parallel(web, monkeypatch):
     q.append([step("mealPlan", parts=["2勺蛋白粉", "一盒牛奶"]),
               answer([dict(FOOD, name="蛋白粉", sodiumMg=10)]),
               answer([dict(FOOD, name="牛奶", amount=250, sodiumMg=125)])])
-    recent = [dict(day=DAY, ask="午餐", answer="米饭", photoText="一碗米饭")]
+    recent = [{"day": DAY, "ask": "午餐", "answer": "米饭", "photoText": "一碗米饭"}]
     data = c.post(LAB, data=form(text="2勺蛋白粉一盒牛奶", planMeal="1", recent=json.dumps(recent))).raise_for_status().json()
     assert "一碗米饭" in contexts[0]["近期对话"]
     for ctx in contexts[1:]:
@@ -779,7 +779,7 @@ def test_packaged_meal_single_and_parallel(web, monkeypatch):
 
 
 def test_plan_preserves_quantities():
-    from daybites.web.meal_plan import valid_parts, library_portion
+    from daybites.web.meal_plan import library_portion, valid_parts
 
     assert not valid_parts("2勺蛋白粉一盒牛奶", ["蛋白粉", "牛奶"])
     assert not valid_parts("牛奶和鸡蛋", ["鸡蛋", "牛奶"])
@@ -793,9 +793,9 @@ def test_plan_preserves_quantities():
 def test_followup_previews_once_without_model(web, reply):
     c, _, q, _ = web
     c.post(LEDGER, json=save(item("双椒鸡捞面", amount=400))).raise_for_status()
-    recent = [dict(day=DAY, ask="餐后还剩多少", answer=(
+    recent = [{"day": DAY, "ask": "餐后还剩多少", "answer": (
         "双椒鸡捞面剩余约100g，原入账400g，实际约300g。需要调整吗？"
-    ))]
+    )}]
     result = c.post(LAB, data=form(text=reply, recent=json.dumps(recent), planMeal="1")).raise_for_status().json()
     assert "400g" in result["reply"] and "300g" in result["reply"]
     assert not q and not result["foods"]
@@ -806,14 +806,14 @@ def test_followup_previews_once_without_model(web, reply):
 def test_followup_cancellation_ambiguity_and_topic_change(web):
     c, _, q, _ = web
     c.post(LEDGER, json=save(item("捞面", amount=400), item("捞面", amount=450))).raise_for_status()
-    recent = [dict(day=DAY, ask="没吃完", answer="捞面实际约300克，需要调整吗？")]
+    recent = [{"day": DAY, "ask": "没吃完", "answer": "捞面实际约300克，需要调整吗？"}]
 
     def send(text):
         return c.post(LAB, data=form(text=text, recent=json.dumps(recent), planMeal="1")).raise_for_status().json()
 
     assert "不变" in send("不用了")["reply"]
     assert "多条" in send("需要")["reply"]
-    recent.append(dict(day=DAY, ask="晚饭推荐", answer="需要晚饭建议吗？"))
+    recent.append({"day": DAY, "ask": "晚饭推荐", "answer": "需要晚饭建议吗？"})
     q.append([answer([], action="keep", reply="晚饭建议")])
     assert send("需要")["reply"] == "晚饭建议"
     assert [e["amount"] for e in c.get(LEDGER).json()["entries"]] == [400, 450]
@@ -822,18 +822,18 @@ def test_followup_cancellation_ambiguity_and_topic_change(web):
 def test_after_meal_photo_with_receipt_and_text_followup(web):
     c, _, q, _ = web
     c.post(LEDGER, json=save(item("双椒鸡捞面", amount=400), meal="dinner")).raise_for_status()
-    turns = [dict(day=DAY, ask="", answer=f"已记入 {DAY} 晚餐 · 双椒鸡捞面 · 690 kcal")]
+    turns = [{"day": DAY, "ask": "", "answer": f"已记入 {DAY} 晚餐 · 双椒鸡捞面 · 690 kcal"}]
     description = "双椒鸡捞面餐后剩下辣椒、蒜片和少量面条"
     q.append([answer([], action="keep", photoText=description, leftoverGrams=100)])
     data = c.post(LAB, files=[photo()], data=form(text="", recent=json.dumps(turns), chatPhotos="1")).raise_for_status().json()
     assert data["photoText"] == description
     assert data["change"]["revision"]["edits"][0]["grams"] == 300
     assert c.get(LEDGER).json()["entries"][0]["amount"] == 400
-    turns.append(dict(day=DAY, ask="1 张照片", answer=description+"，需要按剩余量生成改账预览吗？", photoText=description))
+    turns.append({"day": DAY, "ask": "1 张照片", "answer": description+"，需要按剩余量生成改账预览吗？", "photoText": description})
     q.append([answer([], action="revise", rows=[1], revision={"op": "grams", "amount": 305})])
     data = c.post(LAB, data=form(text="需要", recent=json.dumps(turns), planMeal="1")).raise_for_status().json()
     assert data["change"]["revision"]["edits"][0]["grams"] == 305
-    turns.append(dict(day=DAY, ask="需要", answer="双椒鸡捞面原入账400g，实际约300g，需要把第5行改为300g，确认后我再生成待确认的改账预览。"))
+    turns.append({"day": DAY, "ask": "需要", "answer": "双椒鸡捞面原入账400g，实际约300g，需要把第5行改为300g，确认后我再生成待确认的改账预览。"})
     data = c.post(LAB, data=form(text="确认，直接改", recent=json.dumps(turns))).raise_for_status().json()
     assert data["change"]["revision"]["edits"][0]["grams"] == 300
     assert c.get(LEDGER).json()["entries"][0]["amount"] == 400
@@ -842,7 +842,7 @@ def test_after_meal_photo_with_receipt_and_text_followup(web):
 def test_followup_rejects_stale_amount_or_unrelated_model_edit(web):
     c, _, q, _ = web
     c.post(LEDGER, json=save(item("双椒鸡捞面", amount=330), item("牛奶"))).raise_for_status()
-    turn = dict(day=DAY, ask="剩这么多", answer="双椒鸡捞面原入账400g，实际约300g，需要改账吗？")
+    turn = {"day": DAY, "ask": "剩这么多", "answer": "双椒鸡捞面原入账400g，实际约300g，需要改账吗？"}
     data = c.post(LAB, data=form(text="需要", recent=json.dumps([turn]))).raise_for_status().json()
     assert "330" in data["reply"] and "change" not in data
     turn["answer"] = "双椒鸡捞面剩了一部分，需要按餐后照调整吗？"
@@ -867,8 +867,8 @@ def test_only_user_can_select_an_existing_group(web, monkeypatch, structured):
     for index in (1, 2):
         queue.append([answer([], action="keep", photoText="有配菜")])
         first = c.post(LAB, data=form(chatPhotos="1"), files=[photo()] * index).raise_for_status().json()
-        c.post(CHAT, json=dict(day=DAY, id=first["photoTurn"], ask=f"{index} 张照片",
-                               answer="已解析", photoText="有配菜")).raise_for_status()
+        c.post(CHAT, json={"day": DAY, "id": first["photoTurn"], "ask": f"{index} 张照片",
+                               "answer": "已解析", "photoText": "有配菜"}).raise_for_status()
     seen.clear()
     request = (answer([], action="keep", reviewPhotoGroup=2) if structured
                else call("review_photo", {"group": 2}))
@@ -915,7 +915,7 @@ def test_resume_grams_after_repeated_failure(web, monkeypatch):
     path = CHAT + "?day=" + DAY
 
     def add(ask, answer):
-        c.post(CHAT, json=dict(day=DAY, id=uid(), ask=ask, answer=answer)).raise_for_status()
+        c.post(CHAT, json={"day": DAY, "id": uid(), "ask": ask, "answer": answer}).raise_for_status()
 
     add("给你权限", "双椒鸡捞面原入账400g，实际约300g，需把第5行改为300g，确认后再生成改账预览。")
     add("确认，直接改", FAILED)
@@ -942,9 +942,9 @@ def test_retry_with_photo_after_failed_preview(web):
     c, _, queue, _ = web
     c.post(LEDGER, json=save(item("双椒鸡捞面", amount=400), meal="dinner")).raise_for_status()
     recent = [
-        dict(day=DAY, ask="需要", answer="双椒鸡捞面原入账400g，实际约300g，生成改账预览吗？"),
-        dict(day=DAY, ask="确认，直接改", answer=FAILED),
-        dict(day=DAY, ask="那现在能改了吗，刚刚那碗面", answer=FAILED),
+        {"day": DAY, "ask": "需要", "answer": "双椒鸡捞面原入账400g，实际约300g，生成改账预览吗？"},
+        {"day": DAY, "ask": "确认，直接改", "answer": FAILED},
+        {"day": DAY, "ask": "那现在能改了吗，刚刚那碗面", "answer": FAILED},
     ]
     queue.append([answer([], action="revise", rows=[1], revision={"op":"grams","amount":320},
                          photoText="餐后剩下约80克")])

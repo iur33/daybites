@@ -58,34 +58,22 @@ def main():
         )
 
     run([*PY, "evals/core/check.py"])
-    # Check existing code for errors. The stricter style pass is scoped to new modules.
-    run(
-        [*PY, "-m", "ruff", "check", "--select", "E9,F", "daybites", "tests", "e2e.py"],
-        directory=BACKEND,
-    )
+    # Check whole packages so a new test or implementation cannot fall
+    # outside the same lint rules by omission from a file list.
     run(
         [
             *PY,
             "-m",
             "ruff",
             "check",
+            "--extend-select",
+            "E9,F,I,C4",
             "agent_core",
             "runtime_adapters",
             "reference_app",
-            "daybites/agent",
-            "daybites/application",
-            "daybites/domain",
-            "daybites/infrastructure",
-            "daybites/web/runtime_api.py",
-            "tests/core",
-            "tests/conftest.py",
-            "tests/test_boundaries.py",
-            "tests/test_runtime_web.py",
-            "tests/test_policies.py",
-            "tests/test_routing.py",
-            "tests/test_ops.py",
-            "tests/test_feedback.py",
-            "tests/e2e_provider.py",
+            "daybites",
+            "tests",
+            "e2e.py",
             "../evals",
         ],
         directory=BACKEND,

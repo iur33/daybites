@@ -57,7 +57,15 @@ export function usePhotoIntake({ day, ready, enabled, error, selected, recognize
       cancelTimer();
       owned.forEach(release);
     };
-  }, [day, enabled]);
+  }, [enabled]);
+
+  // Keep an unsent selection on this device when the calendar changes.
+  // Crossing midnight never grants permission to upload it in the new day.
+  const selectionDay = useRef(day);
+  useEffect(() => {
+    if (selectionDay.current !== day && (reading.current || urls.current.size)) pause();
+    selectionDay.current = day;
+  }, [day]);
 
   const start = useEffectEvent(() => {
     if (!ready || !enabled || paused || reading.current || !photos.length || day !== localDay()) return;
@@ -88,9 +96,9 @@ export function usePhotoIntake({ day, ready, enabled, error, selected, recognize
       const batch: File[] = [];
       for (const file of files) {
         batch.push(await compressImage(file));
-        if (token !== generation.current || day !== localDay()) return;
+        if (token !== generation.current) return;
       }
-      if (!photos.length) setPaused(cropFirst);
+      if (!photos.length) setPaused(cropFirst || day !== localDay());
       setPhotos([...photos, ...batch.map(preview)]);
     } catch (e) {
       if (token === generation.current) { pause(); error((e as Error).message); }

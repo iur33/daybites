@@ -9,6 +9,9 @@ def validated_food(raw):
     clean = food(raw)
     if raw.get("mealHint"):
         clean["mealHint"] = meal(raw["mealHint"])
+    # Draft metadata only. The ledger stores the text, not editor state.
+    if raw.get("noteEdited") is True:
+        clean["noteEdited"] = True
     if raw.get("traceId"):
         clean["traceId"] = uuid(raw["traceId"])
     return clean

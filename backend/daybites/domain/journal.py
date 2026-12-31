@@ -22,7 +22,14 @@ from ..schema import (
     Snapshot,
 )
 from .catalog import Portion
-from .units import key, scaled
+from .units import (
+    AMOUNT_FIELD,
+    BATCH_OPS,
+    batch_operation,
+    key,
+    requested_amount,
+    scaled,
+)
 
 UNITS = [
     "g",
@@ -465,20 +472,22 @@ def revision(s, m):
     ids = m["entryIds"]
     day = valid_day(m["day"])
     require(1 <= len(ids) <= 200 and len(ids) == len(set(ids)))
-    batch = op["op"] == "batch"
-    if batch:
+    if op["op"] in BATCH_OPS:
         edits = op["edits"]
         require(len(edits) == len(ids) <= 20 and {e["id"] for e in edits} == set(ids))
+        require(op["op"] == batch_operation(edits), "批量修改的单位与操作类型不一致")
         snaps = op["snapshots"]
     else:
-        require(op["op"] in ("move", "delete", "replace", "grams"))
-        if op["op"] in ("replace", "grams"):
+        require(op["op"] in ("move", "delete", "replace", *AMOUNT_FIELD.values()))
+        resize = op["op"] in AMOUNT_FIELD.values()
+        if resize or op["op"] == "replace":
             require(len(ids) == 1)
+        require(resize == (op.get("amount") is not None))
         edits = [
             {
                 "id": i,
                 "remove": op["op"] == "delete",
-                "grams": op.get("amount"),
+                **({op["op"]: op["amount"]} if resize else {}),
                 "meal": op.get("meal"),
             }
             for i in ids
@@ -498,8 +507,12 @@ def revision(s, m):
                     409,
                 )
                 validated.add(d)
+        try:
+            amount = requested_amount(change, e["unit"])
+        except ValueError as exc:
+            raise LedgerError(400, str(exc)) from exc
         if change.get("remove") is True:
-            require(not any(change.get(k) for k in ("grams", "day", "meal")))
+            require(amount is None and not change.get("day") and not change.get("meal"))
             s["entries"].remove(e)
         elif op["op"] == "replace":
             s["entries"][s["entries"].index(e)] = {
@@ -513,21 +526,25 @@ def revision(s, m):
             e["day"] = target
             if change.get("meal") is not None:
                 e["meal"] = meal(change["meal"])
-            if change.get("grams") is not None:
-                grams = TypeAdapter(Amount).validate_python(change["grams"])
-                require(e["amount"] and e["unit"] == "g")
+            if amount is not None:
+                amount = TypeAdapter(Amount).validate_python(amount)
+                require(e["amount"])
                 e.setdefault(
                     "basis",
-                    {"amount": e["amount"], "unit": "g", "nutrition": e["nutrition"]},
+                    {
+                        "amount": e["amount"],
+                        "unit": e["unit"],
+                        "nutrition": e["nutrition"],
+                    },
                 )
-                adjusted = convert(e["basis"], grams, "g")
-                extra = scaled(e["nutrition"], grams / e["amount"])
+                adjusted = convert(e["basis"], amount, e["unit"])
+                extra = scaled(e["nutrition"], amount / e["amount"])
                 e["nutrition"] = {
                     k: v if v is not None else extra.get(k) for k, v in adjusted.items()
                 }
                 if e.get("partialSoup"):
                     e["nutrition"]["sodiumMg"] = None
-                e.update(amount=grams, explicitAmount=True)
+                e.update(amount=amount, explicitAmount=True)
     return ids
 
 

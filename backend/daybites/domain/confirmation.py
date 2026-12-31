@@ -4,6 +4,8 @@ import re
 
 from agent_core.contracts import Fault
 
+from .units import single_resize
+
 
 def accepts(text, op):
     if not isinstance(text, str):
@@ -25,17 +27,7 @@ def accepts(text, op):
             "好",
             "好的",
         )
-    if len(rows) != 1 or not rows[0]["after"]:
-        return False
-    a, b = rows[0]["before"], rows[0]["after"]
-    if (
-        any(a[k] != b[k] for k in ("day", "meal", "name", "unit"))
-        or a["unit"] != "g"
-        or a["amount"] == b["amount"]
-    ):
-        return False
-    change = op.command["revision"]
-    if change["op"] not in ("grams", "batch"):
+    if not single_resize(rows, op.command["revision"]):
         return False
     return bool(re.fullmatch(r"(?:确认|确定)(?:修改|直接改(?:吧|了)?)?", word))
 

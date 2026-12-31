@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { asManual, blankFood, changeUnit, portionFor, resizeFood, validServing } from "../src/lib/draft-food";
+import { asManual, blankFood, changeUnit, portionFor, replaceServing, resizeFood, validServing } from "../src/lib/draft-food";
 import { emptyNutrition, type Food } from "../src/lib/journal";
 
 const nutrition = { ...emptyNutrition, kcal: 283.4, fat: 15.7 };
@@ -31,6 +31,16 @@ test("手改营养后不可复用标签、范围和旧配方，餐次和手写�
   assert.ok(!validServing({ ...edited, nutrition: { ...nutrition, sodiumMg: 100001 } }));
 });
 
+test("手写备注独立于营养来源，换成另一种食物时不沿用", () => {
+  const noted: Food = { ...serving, note: "酱料单放", noteEdited: true };
+  assert.equal(asManual({ ...serving, note:"参考克重" }).note, "");
+  assert.equal(asManual(noted).note, noted.note);
+  assert.equal(changeUnit(noted, "mL").note, noted.note);
+  assert.equal(replaceServing(noted, serving).note, noted.note);
+  assert.equal(replaceServing(noted, blankFood("牛奶")).note, "");
+  assert.equal(replaceServing({ ...noted, note:"" }, { ...serving, note:"旧说明" }).note, "");
+});
+
 test("换单位只使用已知换算，不假设克与毫升等价", () => {
   const reset = changeUnit(serving, "mL");
   assert.equal(reset.amount, null);
@@ -44,4 +54,16 @@ test("换单位只使用已知换算，不假设克与毫升等价", () => {
   assert.equal(converted.amount, 400);
   assert.deepEqual(converted.nutrition, nutrition);
   assert.equal(changeUnit(converted,"杯").amount, 2);
+});
+
+test("旧手动草稿换做法保留备注，换菜或旧的自动估算不继承", () => {
+  const old = { ...blankFood(serving.name), note: "佐料另放" };
+  const next = { ...serving, note: "新估算" };
+  const same = replaceServing(old, next);
+  assert.equal(same.note, old.note);
+  assert.equal(same.noteEdited, true);
+  assert.equal(asManual(same).note, old.note);
+  assert.equal(replaceServing(old, { ...next, name: "热牛奶" }).note, next.note);
+  assert.equal(replaceServing({ ...serving, note: "旧估算" }, next).note, next.note);
+  assert.equal(replaceServing({ ...serving, noteEdited: true, note: "" }, next).note, "");
 });

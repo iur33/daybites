@@ -1,4 +1,4 @@
-import { meals, trackedFields, type Entry, type Food, type LedgerView, type Meal, type Revision, type Mutation } from "./journal";
+import { editUnits, meals, trackedFields, type Entry, type Food, type LedgerView, type Meal, type Revision, type Mutation } from "./journal";
 import { dayProgress } from "./day-progress";
 import { similarDish } from "./meal-duplicates";
 
@@ -11,18 +11,18 @@ export const daySnapshot = (entries: Entry[]) => JSON.stringify(entries.map(e =>
   [e.id,e.meal,e.name,e.amount,e.unit,...trackedFields.map(({key})=>e.nutrition[key])]));
 
 export function previewChange(day: string, entries: Entry[], selected: Entry[], revision: Revision, requestId: string): DayAnswer {
-  if(revision.op==="batch") return {reply:"请核对批量更改。"};
+  if ("edits" in revision) return {reply:"请核对批量更改。"};
   if (revision.op === "move") selected = selected.filter(e => e.meal !== revision.meal);
   if (!selected.length) return {reply:"没有需要更改的记录。"};
-  if (revision.op === "grams" && (selected.length !== 1 || selected[0].unit !== "g" || !selected[0].amount))
-    return {reply:"请指定一条有克重的记录，例如「午餐米饭改成120克」。"};
+  if ("amount" in revision && (selected.length !== 1 || selected[0].unit !== editUnits[revision.op] || !selected[0].amount))
+    return {reply:"请按原记录的单位指定一项份量，克和毫升不能直接互换。"};
   if (revision.op==="replace" && selected.length!==1) return {reply:"你要替换哪一份？请告诉我餐次和菜名。"};
   const detail = meals.flatMap(({id,label}) => {
     const group = selected.filter(e => e.meal === id);
     return group.length ? [label + " · " + group.map(describe).join("、")] : [];
   }).join("；");
   const action = revision.op === "replace" ? "换成"+describe(revision.food)+(revision.food.nutrition.kcal==null?"":"（约 "+Math.round(revision.food.nutrition.kcal)+" kcal）") :
-    revision.op === "delete" ? "删除" : revision.op === "grams" ? "改为 " + revision.amount + "g" : "移至" + mealName(revision.meal);
+    revision.op === "delete" ? "删除" : "amount" in revision ? "改为 " + revision.amount + editUnits[revision.op] : "移至" + mealName(revision.meal);
   const duplicate = revision.op === "replace" ?
     entries.some(e=>e.id!==selected[0].id && e.meal===selected[0].meal && similarDish(e.name,revision.food.name)) :
     revision.op === "move" && selected.some((e,i) =>
@@ -129,19 +129,25 @@ export function dayCommand(raw:string, view:LedgerView, id:string, transfer?:Tra
   if (all && /删|清空/.test(t)) return previewChange(view.day,entries,candidates,{op:"delete"},id);
   if (first && second && /^(?:请|帮我)?(?:把|将)?(?:早餐|午餐|晚餐|加餐)(?:全部|整餐|都)?(?:移到|改成|挪到|移至|改为|改到|转到)(?:早餐|午餐|晚餐|加餐)$/.test(t))
     return move(first,second,candidates);
-  const grams=/(?:改成|改为|改到|调成|改至)(\d+(?:\.\d+)?)(?:克|g)$/i.exec(t);
+  const serving=/(?:改成|改为|改到|调成|改至)(\d+(?:\.\d+)?)(克|g|毫升|ml)$/i.exec(t);
   const remove=/删|去掉|剔除/.test(t);
-  const target=!grams && !remove && first && t.endsWith(mealName(second??first)) ? second??first : undefined;
+  const target=!serving && !remove && first && t.endsWith(mealName(second??first)) ? second??first : undefined;
   const scope=target && !second ? entries : candidates;
   const name=t.replace(mealPattern,"").replace(/^(?:请|帮我)?(?:把|将)?(?:删除|删掉|去掉|剔除)?(?:我的|的)?/,"")
-    .replace(/(?:改成|改为|改到|调成|改至|移到|移至|挪到|转到|算到|归到|删除|删掉|去掉)(?:\d+(?:\.\d+)?(?:克|g))?$/i,"");
-  if (!name || (!grams && !remove && !target)) return;
-  const matches=scope.filter(e=>e.name.toLowerCase().includes(name.toLowerCase()));
-  const hits=matches.some(e=>e.name===name) ? matches.filter(e=>e.name===name) : matches;
+    .replace(/(?:改成|改为|改到|调成|改至|移到|移至|挪到|转到|算到|归到|删除|删掉|去掉)(?:\d+(?:\.\d+)?(?:克|g|毫升|ml))?$/i,"");
+  if (!name || (!serving && !remove && !target)) return;
+  // Partial names can identify another dish (e.g. a plain vs mixed grain).
+  // Let the server resolve them against the conversation before any preview.
+  const hits=scope.filter(e=>e.name.toLowerCase()===name.toLowerCase());
   if (hits.length>1) return {reply:"找到多条记录，请指定餐次和菜名。"+hits.map(e=>mealName(e.meal)+" · "+describe(e)).join("、")};
   if (!hits.length) return;
-  if (grams && (+grams[1]<=0 || +grams[1]>50000)) return {reply:"请核对克重。没吃这道菜可以直接说删除。"};
-  return previewChange(view.day,entries,hits,grams ? {op:"grams",amount:+grams[1]} :
+  if (serving) {
+    const amount = Number(serving[1]);
+    if (amount <= 0 || amount > 50000) return {reply:"请核对实际份量。"};
+    const op = /^(毫升|ml)$/i.test(serving[2]) ? "milliliters" : "grams";
+    return previewChange(view.day, entries, hits, {op, amount}, id);
+  }
+  return previewChange(view.day,entries,hits,
     remove ? {op:"delete"} : {op:"move",meal:target!},id);
 }
 

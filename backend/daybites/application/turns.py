@@ -10,14 +10,8 @@ from agent_core.state import advance, view
 from runtime_adapters.storage import SQLiteStore
 
 from ..agent.pack import read_answer, register
-from ..agent.utterance import (
-    CANCEL,
-    EXPLICIT_RECORD,
-    compact,
-    recorded_scope,
-    restriction,
-    separate_meal,
-)
+from ..agent.turn_plan import plan_for
+from ..agent.utterance import recorded_scope
 from ..infrastructure.provider import Execution
 from ..infrastructure.rollout import switches
 from .meal import bind, meal_output
@@ -123,20 +117,20 @@ class LinkedTurn:
 def relation_to(parent, fields):
     if "routing" not in switches(parent.policy):
         return "continue"
-    text = compact(fields.get("ask") or fields.get("text", ""))
-    if CANCEL.fullmatch(text) and fields.get("consult") != "1":
+    plan = plan_for(fields)
+    text = plan.text
+    if plan.stop:
         return "continue"
-    if restriction(fields):
+    if plan.restriction:
         return "aside"
     workspace = parent.workspace
     question = workspace.get("editQuestion", {})
     if workspace.get("draft") and (
-        EXPLICIT_RECORD.search(text)
-        or (question.get("field") == "scope" and recorded_scope(text))
+        plan.record or (question.get("field") == "scope" and recorded_scope(text))
     ):
         return "record"
     if fields.get("newMeal") == "1" or (
-        separate_meal(text) and (question or not workspace.get("draft"))
+        plan.new_meal and (question or not workspace.get("draft"))
     ):
         return "switch"
     return "continue"

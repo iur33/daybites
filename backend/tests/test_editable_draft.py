@@ -2,14 +2,15 @@
 
 from copy import deepcopy
 
-from daybites.domain.catalog import Portion
-from daybites.domain.draft import preserve_edits, with_amount
-from daybites.infrastructure.catalog import catalog
 from test_agent import FOOD, answer
 from test_policies import display, send
 from test_routing import POLICY
 from test_runtime_web import PROPOSE, confirm, draft, path, propose, show
 from test_web import LEDGER, item
+
+from daybites.domain.catalog import Portion
+from daybites.domain.draft import preserve_edits, with_amount
+from daybites.infrastructure.catalog import catalog
 
 
 def test_origin_survives_manual_chat_and_reset(writable):

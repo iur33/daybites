@@ -8,15 +8,15 @@ from datetime import date
 from pydantic import Field
 
 from ..agent import legacy_followup
-from ..agent.clarification import remember_question
-from ..agent.continuity import Continuation, reference, relocate
+from ..agent.clarification import independent_total, question_from, remember_question
+from ..agent.continuity import Continuation, reference, relocate, stable_rows
 from ..agent.dialogue import Dialogue
 from ..agent.evidence import indexed, metadata, observed, project
 from ..agent.food_reference import catalog_meal, reference_query
 from ..agent.legacy_followup import FAILED, continue_edit, is_reply, keep, retry_edit
 from ..agent.meal_plan import packaged_meal, parallel_meal
 from ..agent.routing import Route
-from ..agent.utterance import restriction
+from ..agent.turn_plan import restriction
 from ..bill import repeat_share
 from ..context import MEALS, encode, summary
 from ..database import meter
@@ -32,6 +32,7 @@ from ..domain.journal import (
     uid,
 )
 from ..domain.nutrition import breakdown
+from ..domain.units import AMOUNT_FIELD, batch_operation
 from ..harness import Harness, image_parts, messages
 from ..infrastructure.accounts import identity, purge, reserve, today
 from ..infrastructure.contributions import stage
@@ -39,9 +40,9 @@ from ..infrastructure.conversation import prior_refs
 from ..infrastructure.food_lookup import official
 from ..infrastructure.media_review import MediaReview
 from ..infrastructure.photo_lookup import (
-    declines_photos,
     read_images,
     review_group,
+    review_selection,
 )
 from ..infrastructure.provider import Execution
 from ..infrastructure.session import snapshot_for
@@ -103,11 +104,16 @@ def adapt(result, state, day):
                     edit["meal"] = new["meal"]
                 if new["day"] != old["day"]:
                     edit["day"] = new["day"]
-                if new["amount"] != old["amount"]:
-                    edit["grams"] = new["amount"]
+                if not preview.get("replacement") and new["amount"] != old["amount"]:
+                    require(old["unit"] == new["unit"] and old["unit"] in AMOUNT_FIELD)
+                    edit[AMOUNT_FIELD[old["unit"]]] = new["amount"]
             edits.append(edit)
-        revision = {"op": "batch", "edits": edits, "snapshots": snaps}
-        if len(ids) == 1 and new and preview.get("replacement"):
+        revision = {"op": batch_operation(edits), "edits": edits, "snapshots": snaps}
+        if len(ids) == 1 and new and preview.get("nameOnly"):
+            # The server reconstructed the original food, including its source,
+            # basis and manual notes. Do not replace it with estimated values.
+            revision = {"op": "replace", "food": preview["replacement"]}
+        elif len(ids) == 1 and new and preview.get("replacement"):
             revision = {
                 "op": "replace",
                 "food": {
@@ -610,7 +616,7 @@ class Submission:
     def images(self):
         return [p["data"] for p in self.photos]
 
-    def local_answer(self, state, features):
+    def local_answer(self, state, features, ctx, aside):
         text = self.form.get("text", "").strip()
         if reply := reference_query(text, state):
             return {"action": "keep", "reply": reply, "foods": []}
@@ -619,6 +625,13 @@ class Submission:
             or self.form.get("consult") == "1"
         )
         if "nutrition" in features and can_summarize:
+            pending = question_from(aside.workspace) if aside else None
+            if pending and pending["field"] == "target":
+                pairs = list(stable_rows(pending["refs"], state, ctx))
+                if query := independent_total(pairs, text):
+                    return breakdown(
+                        query, self.day, state["entries"], MEALS, requested=True
+                    )
             return breakdown(text, self.day, state["entries"], MEALS) or shortcut(
                 text, state, self.day
             )
@@ -685,10 +698,13 @@ def prepare_meal(
         return move_receipt(db, owner, state, ctx, submission, execution)
     scoped_media = mode == "meal" and "evidence" in features
     review_enabled = execution is None or execution.media_allowed()
-    refused = declines_photos(text) or (
-        scoped_media and declines_photos(form.get("ask", ""))
-    )
-    retry = None if refused else form.get("retryPhotoTurn")
+    retry = review_selection(form)
+    refused = bool(form.get("retryPhotoTurn") and not retry)
+    if routing:
+        execution.context_stats.update(
+            reviewRequested=int(bool(form.get("retryPhotoTurn"))),
+            reviewWithheld=int(refused),
+        )
     if retry:
         require(review_enabled, "暂时无法复查原图，可继续使用照片解析文字。", 403)
         require(mode == "meal" and not photos)
@@ -696,8 +712,10 @@ def prepare_meal(
         require(scoped_media or raw, "原照片已失效，请重新上传。", 404)
     else:
         raw = []
-    if not photos and not retry and (local := submission.local_answer(state, features)):
-        return local
+    if not photos and not retry:
+        aside = execution.aside if routing else None
+        if local := submission.local_answer(state, features, ctx, aside):
+            return local
     req = meal_request(submission, state)
     if routing and photos and not text and not req.draft and not restriction(form):
         # Older clients may omit the new-meal hint on bare image uploads.
@@ -777,6 +795,8 @@ async def recognize(
         result = meal.finish(await meal.infer(model, span, review))
         if review:
             result["photoText"] = review["观察"]
+            if execution:
+                execution.context_stats["reviewCompleted"] = 1
         await official_foods(result["foods"], form)
         with store.transaction() as db:
             current = identity(db, token)

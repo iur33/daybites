@@ -1,10 +1,11 @@
 """Retain one visible reset point and reconcile only the active draft."""
 
-import re
 from copy import deepcopy
 
+from .draft_evidence import Evidence
 from .journal import convert
-from .units import key, scaled
+from .mentions import normalized
+from .units import scaled
 
 
 def visible(draft):
@@ -19,139 +20,137 @@ def pin_origin(workspace, current, private, display):
         display["originalDraft"] = original
 
 
-def with_amount(food, grams):
+def with_amount(food, amount):
     """Always scale from the original basis. Keep unknowns and source evidence."""
-    if not food["amount"] or food["unit"] != "g" or not 0 < grams <= 50000:
-        raise ValueError("无效克重")
-    ratio = grams / food["amount"]
+    if not food["amount"] or food["unit"] not in ("g", "mL") or not 0 < amount <= 50000:
+        raise ValueError("无效份量")
+    ratio = amount / food["amount"]
     out = deepcopy(food)
     values = scaled(food["nutrition"], ratio)
     if basis := food.get("basis"):
         values.update(
-            {k: v for k, v in convert(basis, grams, "g").items() if v is not None}
+            {
+                k: v
+                for k, v in convert(basis, amount, food["unit"]).items()
+                if v is not None
+            }
         )
     if food.get("partialSoup"):
         values["sodiumMg"] = None
     if interval := food.get("estimateRange"):
         out["estimateRange"] = [v * ratio for v in interval]
-    out.update(explicitAmount=True, amount=grams, nutrition=values)
+    out.update(explicitAmount=True, amount=amount, nutrition=values)
     return out
 
 
-def _edit(old, new):
-    if key(old["name"]) != key(new["name"]) or new.get("differentRecipe"):
-        return new
-    if old["unit"] == new["unit"] == "g" and old["amount"] and new["amount"]:
-        edited = (
-            with_amount(old, new["amount"]) if old["amount"] != new["amount"] else old
-        )
-        return {**edited, "mealHint": new.get("mealHint") or old.get("mealHint")}
-    return new
-
-
-def patch_rows(previous, proposed, links, text):
-    """Resolve model references only against this revision. Omission never deletes."""
-    result = list(previous)
-    changed = set()
-    if len(proposed) != len(links):
-        raise ValueError("incomplete draft references")
-    for food, (row, quote) in zip(proposed, links, strict=True):
-        if row is None or not 0 <= row <= len(previous) or row in changed:
-            raise ValueError("ambiguous draft reference")
-        if row:
-            changed.add(row)
-        if not quote and row:
-            continue
-        if not quote or not quote.strip() or quote not in text:
-            raise ValueError("unverified draft change")
-        if row:
-            result[row - 1] = _edit(previous[row - 1], food)
-        else:
-            result.append(food)
-    return result
+def _apply(old, food, operation):
+    kind, value = operation
+    if kind == "portion":
+        return with_amount(old, value) if old["amount"] != value else old
+    if kind == "nutrition":
+        # The user supplied a new total. A saved serving basis must not
+        # overwrite it on validation or silently change the other nutrients.
+        result = {
+            k: v
+            for k, v in old.items()
+            if k
+            not in (
+                "catalog",
+                "basis",
+                "estimateRange",
+                "fromLibrary",
+                "official",
+                "research",
+            )
+        }
+        return {
+            **result,
+            "source": "manual",
+            "nutrition": {**old["nutrition"], **value},
+        }
+    if kind == "recipe":
+        # Drafts from older clients have no editor flag. A non-empty
+        # manual note still belongs to the user when the dish is the same.
+        if old.get("noteEdited") or (old.get("source") == "manual" and old.get("note")):
+            return {**food, "note": old["note"], "noteEdited": True}
+        return food
+    return old
 
 
 def preserve_edits(prior, proposed, text, links=None):
-    """Model outputs omit metadata. Copy unmentioned edits from the bound version."""
+    return reconcile(prior, proposed, text, links)[0]
+
+
+def reconcile(prior, proposed, text, links=None):
+    """Return the verified rows and whether a requested addition is still missing."""
     previous = prior["foods"]
-    if links:
-        return patch_rows(previous, proposed, links, text)
-    mentioned = {key(f["name"]) for f in previous if key(f["name"]) in key(text)}
-    adding = bool(re.match(r"^(?:再加|还有|另外|加上|补充|漏了|再来)", text.strip()))
-    result = list(proposed)
-    # Some models return just the replacement. Only substitute a single
-    # unambiguous row when the user actually named both sides of the change.
-    if len(mentioned) == len(proposed) == 1 and len(previous) > 1:
-        target = next(iter(mentioned))
-        replacement = key(proposed[0]["name"])
-        names = [key(item["name"]) for item in previous]
-        if (
-            names.count(target) == 1
-            and replacement not in names
-            and replacement in key(text)
-            and re.search("换成|改成|改为|换为|不是", text)
-            and not re.search("全部|整餐|只留|只要|其他|其余|重来", text)
-        ):
-            result = list(previous)
-            result[names.index(target)] = proposed[0]
-            return result
-    # Older model responses contain names only. Retain every unaddressed row
-    # including same-name servings. Never guess which of two rows was edited.
-    old_names = [key(f["name"]) for f in previous]
-    new_names = [key(f["name"]) for f in proposed]
-    if not mentioned and set(old_names).isdisjoint(new_names):
-        return [*previous, *proposed]
-    for old in previous:
-        name = key(old["name"])
-        if old_names.count(name) > 1:
-            if name in new_names:
+    proof = Evidence(previous, proposed, text)
+    result = list(previous)
+    touched = set()
+    for food, link in zip(proposed, links or [None] * len(proposed), strict=True):
+        name = normalized(food["name"])
+        replacement = proof.replacement(name) if name not in proof.old else None
+        quote = None
+        if link:
+            index, raw = link
+            if index is None or not 0 <= index <= len(previous):
+                raise ValueError("invalid draft reference")
+        elif name in proof.old:
+            matches = [
+                i for i, n in enumerate(proof.old, 1) if n == name and proof.for_row(i)
+            ]
+            if not matches:
+                # Legacy full-draft replies often contain stale copies of
+                # untouched rows. Ignore those rows, including their metadata.
+                if len(proposed) == 1 or proof.old.count(name) > 1:
+                    raise ValueError("ambiguous draft name")
+                continue
+            if len(matches) != 1:
                 raise ValueError("ambiguous draft name")
-            result.append(old)
-            continue
-        positions = [i for i, f in enumerate(proposed) if key(f["name"]) == name]
-        if not positions:
-            # Only allow a verifiable one-for-one substitution, keeping every
-            # other row even when a partial model answer omits it.
-            unmatched = [n for n in new_names if n not in old_names]
+            index = matches[0]
+        else:
+            index = replacement or 0
+        if index and name == proof.old[index - 1]:
+            # A full reply may echo a stale photo, including rows the user
+            # explicitly kept. Ignore the entire echo, even its source quote.
+            if len(proposed) > 1 and not proof.requests_change(index):
+                continue
+            old = previous[index - 1]
             if (
-                name in mentioned
-                and not adding
-                and len(unmatched) == 1
-                and unmatched[0] in key(text)
-                and sum(n in mentioned and n not in new_names for n in old_names) == 1
+                link
+                and not raw
+                and (food["amount"], food["unit"]) == (old["amount"], old["unit"])
             ):
                 continue
-            result.append(old)
-            continue
-        if len(positions) != 1:
-            continue
-        i = positions[0]
-        new = proposed[i]
-        if (mentioned or adding) and name not in mentioned:
-            result[i] = old
-            continue
-        if (
-            new.get("differentRecipe")
-            or new.get("source") == "label"
-            or re.search(
-                "重估|重新估|重新算|营养表|千卡|大卡|蛋白质|脂肪|碳水|换做法|加油|去皮|含皮|酱料",
-                text,
-            )
-        ):
-            continue
-        if new["unit"] != old["unit"]:
-            continue
-        if old["amount"] == new["amount"]:
-            result[i] = {**old, "mealHint": new.get("mealHint") or old.get("mealHint")}
-        elif (
-            old["unit"] == "g"
-            and old["amount"]
-            and new["amount"]
-            and (
-                old.get("basis")
-                or old.get("fromLibrary")
-                or old["source"] in ("manual", "label", "official")
-            )
-        ):
-            result[i] = with_amount(old, new["amount"])
-    return result
+        if link:
+            quote = proof.validate_quote(0 if replacement else index, raw)
+        if index and index in touched:
+            raise ValueError("repeated draft row")
+        if index:
+            touched.add(index)
+            old = previous[index - 1]
+            if name == proof.old[index - 1]:
+                result[index - 1] = _apply(
+                    old, food, proof.edit(index, old, food, quote)
+                )
+            elif index == replacement:
+                proof.addition(food, quote, replacement=True)
+                result[index - 1] = food
+            else:
+                raise ValueError("unsupported replacement")
+        else:
+            if (
+                replacement
+                or name in proof.old
+                and not any(word in proof.text for word in ("又", "另", "再", "多添"))
+            ):
+                raise ValueError("ambiguous new item")
+            proof.addition(food, quote)
+            result.append(food)
+    # A partial reply can omit an independently verifiable resize while
+    # adding a food. Recover only explicit metric amounts for one named row.
+    for i, old in enumerate(previous, 1):
+        if i not in touched and (amount := proof.portion(i, old)):
+            result[i - 1] = with_amount(old, amount[0])
+    added = {normalized(f["name"]) for f in result[len(previous) :]}
+    return result, proof.missing_addition(added)

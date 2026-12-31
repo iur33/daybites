@@ -7,7 +7,7 @@ from pydantic import Field, StrictBool, StrictInt
 
 from .context import encode, summary
 from .domain.rice import apply_reference
-from .domain.units import key, scaled
+from .domain.units import AMOUNT_FIELD, key, requested_amount, scaled
 from .infrastructure.catalog import catalog
 from .model import Call
 from .schema import Amount, Input, Meal, Nutrition, Snapshot
@@ -26,17 +26,23 @@ class History(Search):
     days: StrictInt = Field(ge=1, le=31)
 
 
-class Scale(Input):
+class MeasuredEdit(Input):
+    grams: Amount | None = None
+    milliliters: Amount | None = None
+
+    def amount_for(self, row):
+        return requested_amount(self.model_dump(), row["unit"])
+
+
+class Scale(MeasuredEdit):
     day: date
     row: StrictInt = Field(gt=0)
-    grams: Amount
 
 
-class Patch(Lookup):
+class Patch(Lookup, MeasuredEdit):
     row: StrictInt = Field(gt=0)
     toDay: date | None = None
     toMeal: Meal | None = None
-    grams: Amount | None = None
     remove: StrictBool = False
 
 
@@ -53,8 +59,14 @@ TOOLS = {
         "按食物名、部位、做法和带皮情况查个人食品与本地食物库，参考项按可食部分每 100 克列出。",
         Search,
     ),
-    "calculate_nutrition": ("按指定克重换算已记食物。", Scale),
-    "propose_changes": ("一次预览所有改动，必须先查原行，不写账。", Batch),
+    "calculate_nutrition": (
+        "按原单位换算已记食物。克用 grams，毫升用 milliliters，只提供一项。",
+        Scale,
+    ),
+    "propose_changes": (
+        "一次预览所有改动，必须先查原行，不写账。按原单位提供 grams 或 milliliters。",
+        Batch,
+    ),
 }
 
 
@@ -90,13 +102,14 @@ def records(state, day):
     ]
 
 
-def resize(row, grams):
-    if row["unit"] != "g" or not row["amount"]:
+def resize(row, amount):
+    """Scale a verified amount in the row's own unit."""
+    if row["unit"] not in AMOUNT_FIELD or not row["amount"] or not amount:
         raise ValueError
     return {
         **row,
-        "amount": grams,
-        **scaled({k: row[k] for k in Nutrition.model_fields}, grams / row["amount"]),
+        "amount": amount,
+        **scaled({k: row[k] for k in Nutrition.model_fields}, amount / row["amount"]),
     }
 
 
@@ -139,15 +152,16 @@ class Session:
             old = records(self.state, p.day)[p.row - 1]
             if p.meal and p.meal != old["meal"]:
                 raise ValueError
+            amount = p.amount_for(old)
             if p.remove:
-                if p.toDay or p.toMeal or p.grams:
+                if p.toDay or p.toMeal or amount:
                     raise ValueError
                 new = None
             else:
                 target = p.toDay or p.day
                 self.check_day(target)
                 days.add(target)
-                new = resize(old, p.grams) if p.grams else dict(old)
+                new = resize(old, amount) if amount else dict(old)
                 new.update(day=target.isoformat(), meal=p.toMeal or old["meal"])
                 if replacement:
                     new.update(
@@ -197,8 +211,12 @@ class Session:
             patch = {"toMeal": revision["meal"]}
         elif op == "delete" and len(revision) == 1:
             patch = {"remove": True}
-        elif op == "grams" and len(rows) == 1 and set(revision) == {"op", "amount"}:
-            patch = {"grams": revision["amount"]}
+        elif (
+            op in AMOUNT_FIELD.values()
+            and len(rows) == 1
+            and set(revision) == {"op", "amount"}
+        ):
+            patch = {op: revision["amount"]}
         elif op == "replace" and len(rows) == len(foods) == 1 and len(revision) == 1:
             patch = {}
             replacement = foods[0].resolve(self.state)
@@ -281,7 +299,8 @@ class Session:
         self.check_day(args.day)
         rows = records(state, args.day)
         if name == "calculate_nutrition":
-            row = resize(rows[args.row - 1], args.grams)
+            original = rows[args.row - 1]
+            row = resize(original, args.amount_for(original))
             return {field: row[field] for field in Nutrition.model_fields}
         items = [r for r in rows if not args.meal or r["meal"] == args.meal]
         self.seen.update((args.day, r["row"]) for r in items)

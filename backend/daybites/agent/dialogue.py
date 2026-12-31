@@ -5,9 +5,12 @@ from dataclasses import dataclass
 from datetime import date
 
 from ..context import MEALS, consult
+from ..domain.amounts import METRIC, normalize_amounts
 from ..domain.draft import with_amount
+from ..domain.draft_reference import group_reference
+from ..domain.units import AMOUNT_FIELD, UNIT_NAME
 from ..schema import Request, Snapshot
-from ..tools import Session, records, resize
+from ..tools import Session, records
 from .clarification import (
     SCOPE_ONLY,
     Question,
@@ -22,39 +25,43 @@ from .continuity import (
     PREVIEW,
     QUANTITY,
     Continuation,
+    proposed_amount,
     stable_rows,
 )
 from .legacy_followup import keep
+from .rename import explicit_rename, needs_name, rename_preview
 from .routing import Route
+from .trial import trial
 from .utterance import (
-    CANCEL,
-    GRAMS,
     MEMORIZE,
     PRICE,
-    READ,
     REMOVE,
     REPLACE,
     compact,
     compute,
     matched,
+    meal_reply,
     meal_text,
-    normalize_grams,
+    needs_meal,
     quantity,
     recorded_scope,
     total_weight,
 )
 
 
-def amount_clause(text):
+def amount_clause(text, *, allow_bare=True):
     """A shortcut must consume the whole instruction, including any suffix."""
-    text = normalize_grams(text)
-    if QUANTITY.fullmatch(text) or AMOUNT_ONLY.fullmatch(text):
+    text = normalize_amounts(text)
+    text = re.sub(
+        r"^(?:的)?(?:净重|重量|克数|容量|毫升数|[份分]量)(?:为|是)?", "", text
+    )
+    if QUANTITY.fullmatch(text) or (allow_bare and AMOUNT_ONLY.fullmatch(text)):
         return quantity(text)
     return None
 
 
 def resize_draft(draft, instruction):
-    """Only a single named row and a complete amount can bypass interpretation."""
+    """Only a unique draft row and a complete amount can bypass interpretation."""
     if not draft:
         return None
     foods = draft["foods"]
@@ -63,6 +70,9 @@ def resize_draft(draft, instruction):
         for i, f in enumerate(foods)
         if (name := compact(f["name"])) and name in instruction
     ]
+    if not targets and (ref := group_reference(instruction, foods)):
+        row, label = ref
+        targets.append((row - 1, label))
     if len(targets) != 1:
         return None
     index, name = targets[0]
@@ -81,8 +91,32 @@ def resize_draft(draft, instruction):
     return {
         "action": "update",
         "foods": foods,
-        "reply": f"草稿中的{food['name']}已调整为 {n:g} 克，账本未动。",
+        "reply": f"草稿中的{food['name']}已调整为 {n:g} {UNIT_NAME[food['unit']]}，账本未动。",
     }
+
+
+def move_preview(ctx, pairs, meal, instruction, route):
+    """Re-use the verified record. A meal-only answer never replays old grams."""
+    row = pairs[0][1]
+    if row["meal"] == meal:
+        return ask_for("meal", pairs, route=route)
+    route.bind(row)
+    route.instruction, route.answering = instruction, "meal"
+    preview = Session(ctx, date.fromisoformat(row["day"]), True).direct(
+        [row["row"]], {"op": "move", "meal": meal}, []
+    )
+    if not route.validate(preview):
+        return ask_for("meal", pairs, route=route)
+    return Continuation(
+        target=row,
+        path="direct",
+        result={
+            "action": "revise",
+            "foods": [],
+            "reply": "仅调整餐次，请核对。",
+            "preview": preview,
+        },
+    )
 
 
 def resize_preview(ctx, pairs, q, route):
@@ -92,7 +126,9 @@ def resize_preview(ctx, pairs, q, route):
     if n is None or n == row["amount"]:
         return ask_for("amount", pairs, route=route)
     session = Session(ctx, date.fromisoformat(row["day"]), True)
-    preview = session.direct([row["row"]], {"op": "grams", "amount": n}, [])
+    preview = session.direct(
+        [row["row"]], {"op": AMOUNT_FIELD[row["unit"]], "amount": n}, []
+    )
     if route:
         route.bind(row)
         if not route.validate(preview):
@@ -119,39 +155,12 @@ def aside_context(route, workspace, state, ctx):
     if question:
         route.aside["待回答的问题"] = question["instruction"]
     if len(rows) == 1:
-        route.consider_receipt(rows[0], workspace.get("proposedGrams"))
-
-
-def trial(route):
-    """Only a deterministic gram rescale. Ingredient changes need a separate estimate."""
-    if route.restriction == "declined" and not (
-        READ.search(route.text) or re.search("试算|影响|比较|看看|[?]", route.text)
-    ):
-        return keep("好的，账本没有改动。")
-    if not re.search(
-        "试算|如果|要是|假设|差多少|的影响|会怎样|按.*算|[少多][吃喝].*多少", route.text
-    ):
-        return None
-    if len(route.candidates) != 1 or re.search(
-        "额外|另加|配料|换成|另外|加上|蛋白|碳水|脂肪|纤维|钠|单价|价格", route.text
-    ):
-        return None
-    row = route.candidates[0]
-    base = route.quantity_base(row)
-    n = compute(quantity(route.text), base)
-    if n is None or row["kcal"] is None:
-        return None
-    start = resize(row, base["amount"])["kcal"]
-    kcal = resize(row, n)["kcal"]
-    return keep(
-        f"只试算，账本未变。{row['name']}从 {base['amount']:g} 克到 {n:g} 克，"
-        f"热量约从 {start:g} 到 {kcal:g} kcal（{kcal - start:+g} kcal）。"
-    )
+        route.consider_receipt(rows[0], proposed_amount(workspace))
 
 
 GENERIC_EDIT = re.compile(
     r"(?:请)?(?:帮我|给我)?(?:把)?(?:今天)?(早餐|午餐|晚餐|加餐)?(?:的)?"
-    r"(?:这个|那个|它|这份|那份)?(?:改一下|调整一下|修改一下|(?:改成|改到|改为)\d{1,5}(?:\.\d{1,3})?(?:克|g))",
+    r"(?:这个|那个|它|这份|那份)?(?:改一下|调整一下|修改一下|(?:改成|改到|改为)\d{1,5}(?:\.\d{1,3})?(?:克|g|毫升|ml))",
     re.IGNORECASE,
 )
 
@@ -169,6 +178,15 @@ def simple_portion(text, q):
 
 def price_request(text, saved):
     if not MEMORIZE.search(text):
+        return False
+    # Incidental prices do not consume an accompanying food report.
+    if any(
+        not PRICE.search(part)
+        and re.search(
+            r"[吃喝]了|(?:早|午|晚)[饭餐]|加餐|夜宵|\d+(?:克|毫升|g|ml)", part
+        )
+        for part in re.split("[,;。]", text)
+    ):
         return False
     previous = saved[-1].ask if saved else ""
     return PRICE.search(text) or (
@@ -217,7 +235,7 @@ class Dialogue:
 
     def boundary(self, aside):
         route, text = self.route, self.text
-        if CANCEL.fullmatch(text) and self.workspace and not aside:
+        if route.plan.stop and self.workspace and not aside:
             return Continuation(
                 path="cancel",
                 end_context=True,
@@ -233,8 +251,10 @@ class Dialogue:
         if aside:
             aside_context(route, aside.workspace, self.state, self.ctx)
         if route.readonly:
+            original = aside.workspace if aside else self.workspace
             return Continuation(
-                path="trial", result=None if self.has_image else trial(route)
+                path="trial",
+                result=None if self.has_image else trial(route, original.get("draft")),
             )
         if (
             route.date_conflict
@@ -253,7 +273,7 @@ class Dialogue:
         """Use a stable selection, never a newly added ledger row."""
         route, text = self.route, self.text
         field, instruction = question["field"], question["instruction"]
-        q = quantity(text)
+        q = amount_clause(text) if field == "amount" else quantity(text)
         if field == "scope":
             if SCOPE_ONLY.fullmatch(text):
                 q = question["quantity"]
@@ -272,6 +292,22 @@ class Dialogue:
             and not any(row in route.candidates for _, row in pairs)
         ):
             return None
+        if route and field == "name" and len(pairs) == 1:
+            label = explicit_rename(self.req.text, pairs[0][1], pending=True)
+            if label or not (route.correction or q):
+                return rename_preview(self.ctx, self.state, route, pairs, label)
+            route.bind(pairs[0][1])
+            route.instruction = text
+            return Continuation(target=pairs[0][1])
+        if route and field == "meal" and len(pairs) == 1:
+            if meal := meal_reply(text):
+                return move_preview(self.ctx, pairs, meal, text, route)
+            if not (route.correction or q):
+                return ask_for("meal", pairs, instruction=instruction, route=route)
+            # An explicit new operation supersedes the unanswered destination.
+            route.bind(pairs[0][1])
+            route.instruction = text
+            return Continuation(target=pairs[0][1])
         if field == "scope":
             if not recorded_scope(text):
                 return ask_for("scope", pairs, q, instruction, route=route)
@@ -293,11 +329,25 @@ class Dialogue:
                     instruction,
                     route=route,
                 )
+            if (
+                route
+                and not q
+                and (
+                    label := explicit_rename(instruction, selected[0][1], pending=True)
+                )
+            ):
+                return rename_preview(self.ctx, self.state, route, selected, label)
+            if route and not q and needs_name(instruction):
+                return ask_for("name", selected, instruction=instruction, route=route)
             if change and not q:
                 if not route or re.search("不|没|别|取消|作废", change):
                     return ask_for("amount", selected, route=route)
                 route.bind(selected[0][1])
                 route.instruction, route.answering = change, "target"
+                if route.plan.keep_amount and (meal := meal_reply(change)):
+                    return move_preview(self.ctx, selected, meal, change, route)
+                if needs_meal(change):
+                    return ask_for("meal", selected, instruction=change, route=route)
                 return Continuation(target=selected[0][1])
             pairs, field = selected, "target"
         return self.apply_answer(pairs, field, instruction, q)
@@ -315,6 +365,8 @@ class Dialogue:
             ):
                 route.instruction = text
                 return Continuation(target=row)
+            if field == "target" and needs_meal(instruction):
+                return ask_for("meal", pairs, instruction=instruction, route=route)
             if field == "total":
                 route.expected_total = total_weight(text, row)
                 return Continuation(target=row)
@@ -339,12 +391,8 @@ class Dialogue:
         refs = workspace.get("targets") or ([] if workspace.get("edit") else self.prior)
         if not refs:
             return None
-        proposed = workspace.get("proposedGrams")
-        q = (
-            quantity(text)
-            if QUANTITY.fullmatch(text) or (proposed and AMOUNT_ONLY.fullmatch(text))
-            else None
-        )
+        proposed = proposed_amount(workspace)
+        q = amount_clause(text, allow_bare=bool(proposed))
         redisplay = PREVIEW.fullmatch(text)
         contextual = route and (
             proposed or re.search("刚才|上一[笔份条]|那份|这份|那一笔", text)
@@ -355,7 +403,8 @@ class Dialogue:
             (ref, r)
             for ref, r in stable_rows(refs, self.state, self.ctx)
             if (r["day"] == self.req.day.isoformat() or workspace.get("targets"))
-            and r["unit"] == "g"
+            and r["unit"] in AMOUNT_FIELD
+            and (not self.has_image or r["unit"] == "g")
             and r["amount"]
         ]
         if len(pairs) != 1:
@@ -368,7 +417,7 @@ class Dialogue:
             if not q and not redisplay:
                 return None
         if redisplay and proposed:
-            q = {"kind": "amount", "value": proposed}
+            q = {"kind": "amount", "value": proposed, "unit": row["unit"]}
         if q and not self.has_image:
             return resize_preview(self.ctx, pairs, q, route)
         # A new image can show a new dish. Bind only after verifying leftovers.
@@ -401,11 +450,11 @@ class Dialogue:
         route, req, text = self.route, self.req, self.text
         if req.day != req.windowDay or (route and route.days != [req.windowDay]):
             return None
-        generic = GENERIC_EDIT.fullmatch(meal_text(text))
+        generic = GENERIC_EDIT.fullmatch(normalize_amounts(meal_text(text)))
         q = quantity(text)
         pairs = [(ref_for(row, self.state), row) for row in self.targets(generic, q)]
         if route and route.draft:
-            if not route.correction:
+            if not route.correction and not METRIC.search(normalize_amounts(text)):
                 return None
             if "草稿" not in text and any(
                 d.name == r["name"] for d in req.draft for _, r in pairs
@@ -427,12 +476,33 @@ class Dialogue:
                 "只吃了一半其他都吃完了",
             )
         )
+        if (
+            route
+            and len(pairs) == 1
+            and not q
+            and (label := explicit_rename(self.req.text, pairs[0][1]))
+        ):
+            return rename_preview(self.ctx, self.state, route, pairs, label)
+        if route and not q and not route.plan.followup and needs_name(text):
+            return ask_for(
+                "name" if len(pairs) == 1 else "target",
+                pairs,
+                instruction=text,
+                route=route,
+            )
+        if route and not route.plan.followup and needs_meal(text):
+            field = "meal" if len(pairs) == 1 else "target"
+            return ask_for(field, pairs, instruction=text, route=route)
         if not (generic or unspecified or half or (route and route.correction)):
             return None
         if len(pairs) > 1:
-            if (route and len(GRAMS.findall(text)) > 1) or re.search(
-                "都|全部|一起|所有|每一", text
-            ):
+            if (
+                route
+                and (
+                    route.instructions
+                    or len(METRIC.findall(normalize_amounts(text))) > 1
+                )
+            ) or re.search("都|全部|一起|所有|每一", text):
                 return None
             return ask_for("target", pairs, q, text, route=route)
         if unspecified:

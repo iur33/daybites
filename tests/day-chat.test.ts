@@ -84,3 +84,29 @@ test("刚记入的加餐更正为昨天，预览只移动回执对应的一组�
   const ambiguous={...view,entries:[...view.entries,entry("FoYes 蛋白粉")]};
   assert.equal(receiptMove(ambiguous,target,receipt,"这是昨天吃的",crypto.randomUUID()).change,undefined);
 });
+
+test("已记容量按原始标签重算，混用克和毫升时预览与保存都拒绝", () => {
+  const original = { ...entry("燕麦饮", "breakfast"), amount:250, unit:"mL" as const };
+  const ledger = { ...view, entries:[original] };
+  const edit = (t: string) => dayCommand(t, ledger, crypto.randomUUID())!;
+  assert.equal(edit("把早餐燕麦饮改为100克").change, undefined);
+  const first = edit("把早餐燕麦饮改为100毫升");
+  const command = first.change!;
+  assert.match(first.reply, /100mL/);
+  assert.equal(command.revision.op, "milliliters");
+  assert.equal(mutationSchema.safeParse(command).success, true);
+  const saved = applyMutation(ledger, command).entries[0];
+  assert.deepEqual([saved.unit, saved.amount, saved.nutrition.kcal], ["mL", 100, 40]);
+  const batch = { op:"batchWithVolume" as const, snapshots:{[day]:command.snapshot},
+    edits:[{id:original.id, milliliters:150}] };
+  const legacy = {...command,revision:{...batch,op:"batch" as const}};
+  assert.equal(mutationSchema.safeParse(legacy).success, false);
+  assert.throws(() => applyMutation(ledger, legacy), /单位/);
+  assert.equal(mutationSchema.safeParse({...command,revision:batch}).success, true);
+  const amended = applyMutation(ledger, { ...command, revision:batch }).entries[0];
+  assert.equal(amended.nutrition.kcal, 60);
+  const mixed = {...command,revision:{...batch,edits:[{...batch.edits[0],grams:150}]}};
+  assert.equal(mutationSchema.safeParse(mixed).success, false);
+  assert.throws(() => applyMutation(ledger,mixed), /单位/);
+  assert.throws(() => applyMutation(ledger,{...command,revision:{op:"grams", amount:100}}), /单位/);
+});

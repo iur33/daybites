@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, StrictBool, StrictInt
 
+from .domain.draft_evidence import serving_units
 from .portion import rescale
 from .schema import Amount, Basis, Name, Number, Nutrition
 from .tools import key, scaled
@@ -44,11 +45,11 @@ class Label(BaseModel):
         ):
             raise ValueError
         if not req.photos:
-            text = key(req.text)
+            text = key(req.text).replace("每百", "每100")
             if key(self.name) not in text or not re.search(
                 r"每"
                 + re.escape(format(self.amount, "g"))
-                + ("克|g" if self.unit == "g" else "毫升|ml"),
+                + (r"(?:克|g)" if self.unit == "g" else r"(?:毫升|ml)"),
                 text,
             ):
                 raise ValueError
@@ -119,6 +120,7 @@ def verify_label(req, state, pred, foods, raw, offers):
         and label.intakeUnit
         and not pred.foods[label.item - 1].explicitAmount
         and not pred.foods[label.item - 1].portion
+        and food["name"] not in serving_units(req.text, [f["name"] for f in foods])
     ):
         if label.intakeUnit == "份" and basis.portionSize:
             amount = label.intake * basis.portionSize
@@ -135,25 +137,37 @@ def verify_label(req, state, pred, foods, raw, offers):
         food["partialSoup"] = True
 
 
+FREQUENCY = re.compile(
+    "平时|习惯|通常|一般|每次|一直|从来|以后|向来|一向|总是|长期|长久以来|经常"
+)
+PREFERENCE = re.compile(
+    "去皮|去骨|去冰|只[吃喝]|[不无少多][吃喝加放]|[无少多低高][糖盐油脂辣冰]|"
+    "(?:油|盐|糖|冰|辣|酱料).{0,6}(?:很少|少放|多放|很少放|不用|不放|多一点|少一点)"
+)
+
+
 def habit_offer(req, state, habit):
+    """Quote the user. A generated paraphrase must never invert a preference."""
     if not isinstance(habit, dict):
         return None
     quote = habit.get("quote")
-    text = habit.get("text")
-    if (
-        not isinstance(quote, str)
-        or not isinstance(text, str)
-        or not 1 <= len(text.strip()) <= 100
-        or quote not in req.text
+    if not isinstance(quote, str) or not quote.strip() or quote not in req.text:
+        return None
+    if not FREQUENCY.search(quote) or not PREFERENCE.search(quote):
+        return None
+    if re.search(
+        "今天|这次|这顿|刚才|他|她|朋友|同事|同桌|勺|克|[？?]|没(?:有)?说|不是|"
+        "(?:别|不要|无需|不用|不想)(?:再)?(?:记|保存|入库)",
+        req.text,
     ):
         return None
-    if not re.search("平时|习惯|通常|一般|每次|一直|从来|以后", quote) or re.search(
-        "今天|这次|他|她|朋友|勺|克|[？?]", req.text
-    ):
-        return None
-    if text in state.habits or not re.search(
-        "去皮|不喝|不吃|少油|少盐|无糖|不加|只吃|去骨|去冰|不放", quote
-    ):
+    text = quote.strip().removeprefix("记住").removeprefix("我").strip()
+    # Retain an older client's compact wording only for the unambiguous
+    # subject + food + preparation form. Preserve every negative qualifier.
+    preparation = re.fullmatch(r"(?:平时|通常|每次)吃(.+?)都(去皮|去骨|去冰)", text)
+    if preparation and habit.get("text") == "".join(preparation.groups()):
+        text = habit["text"]
+    if not 1 <= len(text) <= 100 or text in state.habits:
         return None
     return {"kind": "habit", "text": text, "quote": quote}
 

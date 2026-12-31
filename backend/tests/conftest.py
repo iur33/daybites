@@ -53,3 +53,15 @@ def writable(v2):
         v2_media_review=True,
     )
     return v2
+
+
+@pytest.fixture
+def meals(writable):
+    """Two named ledger rows under the current routing policy."""
+    from test_routing import POLICY
+    from test_web import LEDGER, item, save
+
+    c, _, _, _, flags, _ = writable
+    flags["v2_policy_version"] = POLICY
+    c.post(LEDGER, json=save(item("麦片"), item("果仁", amount=70))).raise_for_status()
+    return writable

@@ -2,10 +2,19 @@
 
 import re
 import unicodedata
-from datetime import date, timedelta
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from ..context import MEALS
+from ..domain.amounts import (
+    METRIC,
+    UNIT,
+    amount_operation,
+    normalize_amounts,
+    single_measure,
+)
+from ..domain.mentions import MEAL_ALIASES as ALIASES
+from ..domain.mentions import mask_mentions, mentions, normalized
+from ..domain.units import AMOUNT_FIELD
 
 # These identify explicit constraints or shortcuts. A missing verb is not a veto.
 MEAL_IDS = {label: key for key, label in MEALS.items()}
@@ -17,16 +26,19 @@ ASSIGN_MEAL = (
 HYPOTHESIS = re.compile(
     "假如|如果|假设|要是|试算|模拟|仅供参考|打个比方|举个例|会怎样|会怎么样|"
     "差多少|有什么影响|的影响|合适吗|对吗|建议|怎么吃|能不能吃|可不可以吃|"
-    "为什么|请问.*(?:多少|怎么)|[比差]原来.*多少|[还够]不够|(?:考虑|打算|计划).*(?:吃|喝|改|换)"
+    "为什么|(?:会|是否).*(?:吗|超|超过|变成|影响)|请问.*(?:多少|怎么)|[比差]原来.*多少|[还够]不够|(?:考虑|打算|计划).*(?:吃|喝|改|换)"
 )
 VETO = re.compile(
     "(?:先不|暂不|别|不要|不用|无需|不想|不需要|不许|(?<!能)不能|禁止|不准|不必|不)"
     "(?:再|真的|实际|直接|帮我|给我|去|做任何|对[^，。]{0,12}进行){0,2}"
     rf"(?:改|动|删|记账|记入|记下|入账|更新|调整|修改|变更|更正|提交|操作|保存|移除|换成|挪|移到|写入|添加|新增|录入|扣|{ASSIGN_MEAL})"
-    "|先别|先不做|别碰|只(?:是想|想|要)?(?:问|看|知道|算|了解|比较|估算|咨询|讨论)|仅(?:问|需回答|计算|估算)|暂时不|取消(?:修改|操作)|保持原样"
+    "|(?:别|不要|不许|不用|不必|禁止)(?:再|帮我|给我|去)*(?:把|将)|先别|先不做|别碰|只(?:是想|想|要)?(?:问|看|知道|算|了解|比较|估算|咨询|讨论)|仅(?:问|需回答|计算|估算)|暂时不|取消(?:修改|操作)|保持原样"
 )
 CANCEL = re.compile(
-    r"(?:那就|还是|那)?(?:算了[，, ]*)?(?:不改了|别动了|不用了|不需要了|取消(?:修改|这次修改)?|放弃(?:草稿|修改)|算了)[。!！ ]*"
+    r"(?:但(?:是)?|其实|不过|我|那就|那|今天|现在|这次|还是|就|暂时|先){0,8}"
+    r"(?:算了[, ]*)?(?:算了|(?:取消|放弃)(?:这次)?(?:更正|调整|操作|改动|修改|草稿)?|清空草稿|"
+    r"(?:别|不想|不用|不要|不必|不需要|不)(?:再)?(?:调|动|改|更正|调整|修改)?了?)"
+    r"[吧啦啊]?[?!。]*"
 )
 READ = re.compile(
     "多少|几大卡|几千卡|吃了什么|怎么回事|会不会|"
@@ -58,9 +70,6 @@ PRICE = re.compile(
     r"单价|价格|每.+(?:元|块钱)|(?:元|块钱)[/每]|[0-9.]+[/／][0-9.]+(?:克|g)"
 )
 MEMORIZE = re.compile("记住|记下|记进|保存|存起来|记一下|记录一下|记到|存到|录入")
-GRAMS = re.compile(
-    r"(?<![\d./-])(\d{1,5}(?:\.\d{1,3})?)\s*(?:克|g)(?![a-zA-Z])", re.IGNORECASE
-)
 REMOVE = re.compile(
     "删|移除|划掉|撤掉|撤销|去掉(?![0-9])|作废|不算这|不计入|消掉|没有吃|没吃过|没吃[,。!？?]?($|麻烦)|抹掉|重复记|取消这笔"
 )
@@ -70,16 +79,9 @@ REPLACE = re.compile(
 DESTINATION = re.compile(
     "移到|挪到|移至|归到|归入|算到|记到|转到|调到|放到|应该归|改到|改为|改成|其实是"
 )
-EXPLICIT_RECORD = re.compile("已记|已入账|入账的|账本|已确认|记过的")
-ALIASES = {
-    "中午": "午餐",
-    "午饭": "午餐",
-    "早饭": "早餐",
-    "早上": "早餐",
-    "晚饭": "晚餐",
-    "晚上": "晚餐",
-    "夜宵": "加餐",
-}
+EXPLICIT_RECORD = re.compile(
+    "已记|已入账|入账的|账本|已确认|记过的|登记(?:了|过)?的|录入的|记录过的|账上"
+)
 
 
 def compact(value):
@@ -92,19 +94,10 @@ def meal_text(value):
     return value
 
 
-def excluded_meal(text):
-    """An explicit 'leave X alone, only edit Y' is scoped to a different meal."""
-    m = re.fullmatch(
-        r"(?:别动|别改|不要改|不要动)(早餐|午餐|晚餐|加餐),只(?:把|改|调整)?(早餐|午餐|晚餐|加餐)(.+)",
-        text,
-    )
-    if m and m[1] != m[2] and not any(v in m[3] for v in MEALS.values()):
-        return m[2] + m[3]
-    return None
-
-
 def information_question(text):
-    if READ.search(text):
+    if READ.search(text) or re.search(
+        r"(?:热量|蛋白质|碳水|脂肪|纤维|钠).*(?:吗|么|呢|\?)$", text
+    ):
         return True
     if CORRECTION.search(text):
         return False
@@ -114,28 +107,13 @@ def information_question(text):
     return bool(COUNT_QUESTION.search(text) or INTERROGATIVE.search(text))
 
 
-def restriction(fields, *, query=False):
-    if query or fields.get("consult") == "1":
-        return "readonly"
-    for raw in (fields.get("ask", ""), fields.get("text", "")):
-        text = compact(raw)
-        text = excluded_meal(text) or text
-        if not text:
-            continue
-        if HYPOTHESIS.search(text):
-            return "hypothetical"
-        if VETO.search(meal_text(text)) or re.search(
-            "别记了|不记了|不记录|不要记录|仅供|不要把|不要将|别把|不要做|先不用", text
-        ):
-            return "declined"
-        if information_question(text):
-            return "question"
-    return None
-
-
 def separate_meal(text):
-    text = compact(text)
-    return bool(NEW_MEAL.search(text) and not CORRECTION.search(text))
+    text = re.sub("^(?:请|先|帮我|麻烦|我想|给我)+", "", compact(text))
+    explicit = re.match(
+        r"(?:另(?:开|起|新开|加)一[餐顿笔]|新记一[餐笔]|(?:刚刚?|又)加了.+(?:当|作|算作)(?:早饭|午饭|晚饭|早餐|午餐|晚餐|加餐|夜宵))",
+        text,
+    )
+    return bool(explicit or (NEW_MEAL.search(text) and not CORRECTION.search(text)))
 
 
 def ingredient_change(text, row):
@@ -145,6 +123,47 @@ def ingredient_change(text, row):
         or re.search(
             re.escape(compact(row["name"])) + "(?:里|中[的有]|带的|配的)", text
         )
+    )
+
+
+RENAMING = re.compile(
+    r"(?:改(?:名)?[成为]|换[成为]|替换[成为]|更正为|改叫|实际是|其实是|应该是|不是[^,]{1,30},?(?:而)?是)"
+)
+COMPOSITION = re.compile(
+    "配料|食材|漏算|漏记|去掉|加了|(?:里|中|还|放|内)有|包含|里面|做法|用油|去皮|营养"
+)
+
+
+def replacement_supported(text, old, new):
+    """A rename needs a destination. A recipe adjustment needs the old dish.
+
+    A compound name can contain the original dish with ingredients named
+    separately in the instruction. Never accept arbitrary replacement data
+    on the strength of an edit verb or the mention of a ledger name.
+    """
+    text = normalized(text)
+    before, after = normalized(old["name"]), normalized(new["name"])
+    if not after or not before:
+        return False
+    if after != before:
+        if any(text[m.end() :].startswith(after) for m in RENAMING.finditer(text)):
+            return True
+        if (
+            ingredient_change(text, old)
+            and after in text
+            and before in text.replace(after, "")
+        ):
+            return True
+    if not ingredient_change(text, old) or not COMPOSITION.search(text):
+        return False
+    if after == before:
+        return not RENAMING.search(text)
+    # An ingredient may be inserted anywhere in a compound name. The
+    # remainder must still be the original dish, in its original order.
+    extra = len(after) - len(before)
+    return extra > 0 and any(
+        after[:i] + after[i + extra :] == before and after[i : i + extra] in text
+        for i in range(len(before) + 1)
     )
 
 
@@ -162,115 +181,53 @@ def disowned(intent):
 
 
 def recorded_scope(text):
-    return "草稿" not in text and bool(re.search("已记|入账|账本|记录|那笔|后者", text))
+    return "草稿" not in text and bool(
+        re.search("已记|入账|账本|记录|那笔|后者|登记的|录入的", text)
+    )
 
 
 class Quantity(TypedDict):
     kind: Literal["amount", "fraction", "subtract", "add"]
     value: float
+    unit: NotRequired[Literal["g", "mL"]]
 
 
-def grams(text):
-    amounts = GRAMS.findall(text)
-    if len(amounts) == 1 and not re.search(
-        r"每|单价|营养表|总价|[0-9][~至到-][0-9]|(?:克|g)(?:蛋白质|脂肪|碳水)", text
-    ):
-        return float(amounts[0])
-    return None
-
-
-_DIGITS = "零一二三四五六七八九"
-_SPOKEN_GRAMS = re.compile(
-    r"(?<![点\d零一二两三四五六七八九十百千万])([零一二两三四五六七八九十百千]{1,9})(?=克|[gG])"
-)
-
-
-def normalize_grams(text):
-    """Read explicit metric amounts, leaving shorthand and ranges ambiguous."""
-
-    def number(match):
-        original = match[0]
-        rest = original.replace("两", "二")
-        value = 0
-        last = 10000
-        for scale, unit in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
-            if not rest:
-                break
-            if unit and unit not in rest:
-                continue
-            prefix, rest = rest.split(unit, 1) if unit else (rest, "")
-            if not value and scale == 10 and not prefix:
-                prefix = "一"
-            if value and last > scale * 10:
-                if not prefix.startswith("零"):
-                    return original  # 一百五 could mean either 105 or 150.
-                prefix = prefix[1:]
-            if len(prefix) != 1 or prefix not in _DIGITS[1:]:
-                return original
-            value += _DIGITS.index(prefix) * scale
-            last = scale
-        return str(value)
-
-    return _SPOKEN_GRAMS.sub(number, text)
-
-
-FINAL_AMOUNT = re.compile(
-    r"(?:[到至为成是按]|实际[吃喝]了?|只[吃喝]了?|总[重量])(?:大约|约)?\d"
-)
+def measure_in(text):
+    """Retain the source unit on every absolute amount or difference."""
+    text = normalize_amounts(text)
+    try:
+        measure = single_measure(text)
+    except ValueError:
+        return None
+    if not measure:
+        return None
+    if re.search(r"(?:不是|并非|不按|别按|不算|不要|纤维)(?:是|有|含量|为)?\d", text):
+        return None
+    return float(measure[1]), UNIT[measure[2].lower()]
 
 
 def quantity(text) -> Quantity | None:
+    text = normalize_amounts(text)
     # Relative amounts only apply to the whole dish. A half bowl, a second
     # quantity or an ingredient is not evidence for halving a recorded row.
     if re.search("一半|减半|二分之一|对半|折半", text):
-        if GRAMS.search(text) or re.search(
+        if METRIC.search(text) or re.search(
             "半[碗杯勺盒斤个份瓶]|一半多|一小半|大半|再加|另外|配料|里面|其中|酱汁|分摊|账单",
             text,
         ):
             return None
         return {"kind": "fraction", "value": 0.5}
-    n = grams(text)
-    if n is None:
+    serving = measure_in(text)
+    if not serving:
         return None
-    if FINAL_AMOUNT.search(text):
-        return {"kind": "amount", "value": n}
-    if re.search("剩|少[吃喝]|扣掉|减少了?|减去|去掉|没吃|再[减少]", text):
-        return {"kind": "subtract", "value": n}
-    if re.search("多[吃喝]|额外|另加|加了|再加|增加|多了?[0-9]+克|又[吃喝]|加上", text):
-        return {"kind": "add", "value": n}
-    return {"kind": "amount", "value": n}
-
-
-def interpreted_quantity(text, intent, base, proposed):
-    """A quoted change can be explicit or implied by an exact difference.
-
-    Some models return a final weight without the optional delta. Never
-    reinterpret a stated final amount or a bare number as a difference.
-    """
-    q = quantity(text)
-    if not (
-        q
-        and q["kind"] == "amount"
-        and intent
-        and intent.quote
-        and intent.kind == "revise_record"
-    ):
-        return q
-    quote = compact(intent.quote)
-    if grams(quote) != q["value"] or FINAL_AMOUNT.search(text):
-        return q
-    if intent.delta:
-        return Quantity(kind=intent.delta, value=q["value"])
-    if not (base and proposed and intent.target and GRAMS.search(quote).start() > 0):
-        return q
-    if round(abs(base - proposed), 3) == q["value"]:
-        return Quantity(kind="subtract" if proposed < base else "add", value=q["value"])
-    return q
+    n, unit = serving
+    kind = amount_operation(text)
+    return {"kind": kind, "value": n, "unit": unit} if kind else None
 
 
 def item_quantity(text, row):
     """Use a shared quantity, or one unambiguous amount for this named food."""
-    if len(GRAMS.findall(text)) < 2:
+    if len(METRIC.findall(normalize_amounts(text))) < 2:
         return quantity(text)
     parts = [
         p for p in re.split(r"[,、;]|以及|还有|和", text) if compact(row["name"]) in p
@@ -279,7 +236,10 @@ def item_quantity(text, row):
 
 
 def compute(q: Quantity | None, row) -> float | None:
-    if not q or row["unit"] != "g" or not row["amount"]:
+    if not q or row["unit"] not in AMOUNT_FIELD or not row["amount"]:
+        return None
+    # Before unit-aware replies, stored questions could only refer to grams.
+    if q["kind"] != "fraction" and q.get("unit", "g") != row["unit"]:
         return None
     if q["kind"] == "fraction":
         n = row["amount"] * q["value"]
@@ -292,31 +252,48 @@ def compute(q: Quantity | None, row) -> float | None:
     return round(n, 3) if 0 < n <= 50000 else None
 
 
-def referenced_days(text, today):
-    """Resolve only explicit, unambiguous dates. Keep the user's order."""
-    days = []
-    for hit in re.finditer(
-        r"今[天日早晚夜]|昨[天日早晚夜]|大前天|前天|\d{4}-\d\d-\d\d", text
-    ):
-        word = hit[0]
-        try:
-            when = (
-                date.fromisoformat(word)
-                if "-" in word
-                else today - timedelta(days="今昨前大".index(word[0]))
-            )
-        except ValueError:
-            continue
-        if when not in days:
-            days.append(when)
-    return days
-
-
 def abbreviated(name, text):
     stem = compact(name).split("(")[0]
     if len(stem) >= 2 and stem in text:
         return True
     return any(stem[:n] + "那个菜" in text for n in range(2, min(len(stem), 12)))
+
+
+def requested_meal(text):
+    """Resolve an assignment separately from meal names that select the source."""
+    text = re.sub(r"当([早午晚])(?![餐饭])", r"\1餐", text)
+    expression = rf"(?:{DESTINATION.pattern}|{ASSIGN_MEAL}|归|放|改至|挪至)(?:今[天日]|昨[天日]|前天)?({MEAL_LABEL})"
+    if match := re.search(expression, meal_text(text)):
+        return MEAL_IDS[match[1]]
+    return None
+
+
+MEAL_CHANGE = re.compile(
+    r"(?:移到|移至|挪到|挪至|转到|归到|归入|放到|算到|记到)"
+    r"[^,;。]*(?:[餐顿]|早上|中午|晚上|夜里)|"
+    r"(?:换|调整|改|更正)(?:一?个|一下)?餐次|餐次(?:不对|有误|错|改)"
+)
+MEAL_REPLY = re.compile(
+    rf"(?:请|帮我|那就|就|选|是)?(?:{DESTINATION.pattern}|{ASSIGN_MEAL})?({MEAL_LABEL})(?:吧|了|的)?"
+)
+
+
+def needs_meal(text):
+    """Ask for the missing destination, never guess from a time or from the source."""
+    return bool(
+        MEAL_CHANGE.search(text)
+        and not requested_meal(text)
+        and not (REMOVE.search(text) or REPLACE.search(text))
+        and not METRIC.search(normalize_amounts(text))
+        and not quantity(text)
+    )
+
+
+def meal_reply(text):
+    """Only an entire meal answer may complete a pending meal move locally."""
+    if match := MEAL_REPLY.fullmatch(meal_text(text)):
+        return MEAL_IDS[match[1]]
+    return None
 
 
 def source_scope(text):
@@ -328,10 +305,39 @@ def source_meals(text):
     return source_scope(meal_text(text))[1]
 
 
+def stated_meal(text):
+    """One explicit meal marker for a new draft, never a multi-meal override."""
+    value = meal_text(compact(text))
+    value = re.sub("午餐肉|早餐店", "", value)
+    labels = re.findall(MEAL_LABEL, value)
+    if len(labels) != 1:
+        return None
+    label = labels[0]
+    prefix, _, suffix = value.partition(label)
+    if re.match("吗|呢|没吃|不吃", suffix) or value.endswith("?"):
+        return None
+    if re.fullmatch(
+        r"(?:今天|昨天|补记|我|这是|这顿是|其实是|是|的|请|帮我|记一下)*", prefix
+    ):
+        return MEAL_IDS[label]
+    assignment = re.search(
+        r"(?:算是|算作|记为|记作|记到|记入|计入|当[作做]?|归到|归入|作为)(?:今[天日]的?|昨天的?)?$",
+        prefix,
+    )
+    if not assignment or suffix not in ("", "吧", "了"):
+        return None
+    if re.search(
+        r"(?:不|没|别|不要|不想|不能|是否|能否|可以|是不是|算不)(?:[把拿将用][^,;。]{1,16})?$",
+        prefix[: assignment.start()],
+    ):
+        return None
+    return MEAL_IDS[label]
+
+
 def draft_destination(text):
     """Only a standalone assignment about the whole draft sets its meal."""
     text = meal_text(compact(text))
-    if len(re.findall(MEAL_LABEL, text)) != 1 or restriction({"text": text}):
+    if len(re.findall(MEAL_LABEL, text)) != 1:
         return None
     for clause in re.split("[,。;]", text):
         change = re.fullmatch(
@@ -363,41 +369,35 @@ def named_transfer(rows, text):
 
 def matched(rows, text):
     """Match against the source, never a destination meal in a move request."""
-    text = meal_text(text)
-    source, labels = source_scope(text)
+    text = normalized(text)
+    items = mentions(text, (r["name"] for r in rows))
+    source, labels = source_scope(meal_text(mask_mentions(text, items)))
     selected = [r for r in rows if not labels or r["meal"] in labels]
-    named = [r for r in selected if compact(r["name"]) in text]
-    if not named:
+    hits = {m.name for m in items}
+    named = [r for r in selected if normalized(r["name"]) in hits]
+    if not hits:
         # A spoken prefix or an omitted parenthetical is only a candidate.
         named = [r for r in selected if abbreviated(r["name"], source)]
     if (
-        not named
+        not hits
+        and not named
         and labels
         and re.search("那份|那一份|这份|这一份|整餐|整顿|全部", source)
     ):
         named = selected
-    # A longer, explicit name wins over a substring inside that same name.
-    return [
-        r
-        for r in named
-        if not any(
-            r["name"] != other["name"]
-            and r["name"] in other["name"]
-            and r["name"] not in text.replace(compact(other["name"]), "")
-            for other in named
-        )
-    ]
+    return named
 
 
 def total_weight(text, row):
     """Only enforce a numeric total if the user's answer actually fixes one."""
     if row["unit"] != "g" or not row["amount"]:
         return None
-    n = grams(text)
+    serving = measure_in(text)
+    n = serving[0] if serving and serving[1] == "g" else None
     if re.search("另加|另外|额外|另算|不含|没算|不包括", text):
         return row["amount"] + n if n is not None else None
     if n is not None and (
-        re.search("一共|总共|总量|总重|合计|仍是|仍为", text) or GRAMS.fullmatch(text)
+        re.search("一共|总共|总量|总重|合计|仍是|仍为", text) or METRIC.fullmatch(text)
     ):
         return n
     if re.search(

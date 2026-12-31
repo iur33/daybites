@@ -95,6 +95,20 @@ class ToolLoop:
                 else self.session.execute(call)
             )
 
+    async def preview_resizes(self, changes):
+        """A server-derived batch still needs an observed read before the proposal."""
+        for name, args in (
+            ("get_records", {"day": changes[0]["day"]}),
+            ("propose_changes", {"changes": changes}),
+        ):
+            with self.span("tool." + name):
+                result = await self.gateway.invoke(name, args)
+            if result.startswith('{"error":'):
+                self.count("toolRejections")
+                return
+        if self.session.preview:
+            self.count("recoveredBatch")
+
     async def complete(self, generate, policy, history, tools):
         remaining = policy.calls
         for i in range(policy.rounds + 1):

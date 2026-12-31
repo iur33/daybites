@@ -99,7 +99,10 @@ class ToolSession:
         )
 
     async def execute(self, call):
-        name = call.function.name
+        return await self.invoke(call.function.name, call.function.arguments)
+
+    async def invoke(self, name, arguments):
+        """Shared policy, caller, budget and evidence checks for every origin."""
         if name not in TOOLS:
             return self.error("tool_unavailable")
         if self.exhausted:
@@ -110,7 +113,7 @@ class ToolSession:
             self.session.attempted = True
             self.session.preview = None
         try:
-            args = json.loads(call.function.arguments)
+            args = json.loads(arguments) if isinstance(arguments, str) else arguments
             key = fingerprint(
                 [
                     name,

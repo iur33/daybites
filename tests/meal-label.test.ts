@@ -69,3 +69,24 @@ test("剩汤只影响对应食品，保存时钠保持未知，明确喝完可�
   const full = await reconcile(updated, [product], result.foods);
   assert.equal(full.foods[0].nutrition.sodiumMg, 1600);
 });
+
+test("按毫升标注的饮料只和实际容量配对，单位相反时不覆盖其他数据", async () => {
+  const drink: Food = { ...powder, name: "燕麦饮", unit: "mL", amount: 170 };
+  const basis = "每100毫升40千卡，蛋白质1.2克";
+  for (const text of ["燕麦饮150mL，", "150毫升燕麦饮，"]) {
+    const [f, other] = applyMealLabels(text + basis, [drink, fruit], []);
+    assert.deepEqual([f.amount, f.unit, f.nutrition.kcal, f.basis?.unit], [150, "mL", 60, "mL"]);
+    assert.equal(nextAmount(f, 300).nutrition.protein, 3.6);
+    assert.equal(other, fruit);
+  }
+  for (const text of ["燕麦饮150克，" + basis, "150g燕麦饮，" + basis, "燕麦饮150毫升，每百克40千卡"]) {
+    assert.equal(applyMealLabels(text, [drink], [])[0], drink);
+  }
+  const measured: Food = { ...drink, unit: "g" };
+  const result = await reconcile([measured], [{
+    name:drink.name, aliases:[], id:"volume", category:"drink", source:"label",
+    basis:{ amount:100, unit:"mL", nutrition:{...emptyNutrition, kcal:40} },
+  }], []);
+  assert.equal(result.matched, false);
+  assert.deepEqual(result.foods, [measured]);
+});

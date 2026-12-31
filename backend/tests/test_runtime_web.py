@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from datetime import date, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -219,6 +220,20 @@ def assert_confirmed(c, task, body=None):
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "completed"
     return r.json()["result"]
+
+
+def test_yesterday_hint_is_owner_scoped_and_omits_the_draft(writable):
+    c, b, *_ = writable
+    next_day = date.fromisoformat(DAY) + timedelta(days=1)
+    tomorrow = TASKS + "?day=" + next_day.isoformat()
+    empty = {"previousPending": False, "focus": None, "tasks": []}
+    assert c.get(tomorrow).json() == empty
+    task = propose(c, draft(item("炖菜")))
+    assert c.get(tomorrow).json() == {**empty, "previousPending": True}
+    assert b.get(tomorrow).json() == empty
+    assert c.get(TASKS + "?day=0001-01-01").json() == empty
+    assert_confirmed(c, task)
+    assert c.get(tomorrow).json() == empty
 
 
 def test_two_phase_save_replay_and_boundaries(writable):

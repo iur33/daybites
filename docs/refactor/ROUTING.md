@@ -16,17 +16,44 @@
 
 用户只回答「第二份」时可以沿用之前的改动。若同时提出新要求，只继承选中的记录，重新校验操作和份量。拒绝旧要求或没说清新值时，先追问。目标、餐次、份量和每次提交的版本分别核对。
 
+如果只说「把午餐的玉米换个餐次」，存在多份时先选具体记录，再选目标餐次。前端根据原餐次展示其余选择，也可以直接回复「晚饭」。服务端保存的是原记录及其版本，重新打开页面、插问后再答或换设备继续时仍会核对。选餐次只生成预览。
+
+同样的原则也适用于改口。说「第二份，不是要改克数，是想换个名字」时，先问新名称。单独回复「改名为原味麦片」后，[名称预览](../../backend/daybites/agent/rename.py)沿用原份量、营养和来源。想更换食物或做法时，应明确说要换成哪道菜并核对新估算。
+
+草稿和已记账记录共用[份量解析](../../backend/daybites/domain/amounts.py)。「改成二十克」给出最终值，「又吃了二十克」是在原来的量上增加。「少吃二十克」要减量，「少记了二十克」要补回。「先别改麦片，按八十克算一下」属于[只读试算](../../backend/daybites/agent/trial.py)。草稿和账本中都有同名菜时，先说明试算哪一份。模型返回的增减方向只能用于核对。只说一个数时，不能根据两次结果的差值反推用户想增减。
+
 照片默认开启独立草稿。继续对话时，[按行更新草稿](../../backend/daybites/domain/draft.py)依据当前版本的行号和本轮原话合并更改，省略的行继续保留。[合并两份草稿](../../backend/daybites/application/draft_merge.py)需要用户选定另一份草稿，同时校验两份草稿的版本。合并不写账，任一版本已变化则保留原有内容，待用户重新核对。
 
 | 职责 | 实现与约束 |
 | --- | --- |
 | 关联当前任务 | [网页](../../src/client/turn-routing.ts) 判断是否可走快捷操作。[请求](../../src/app/lab/useTaskActions.ts) 携带任务和版本。[服务端](../../backend/daybites/application/turns.py) 检查账号、会话和有效期，区分接续、插问、另起一餐和从草稿切到已入账项。 |
 | 判断能做什么 | [Route](../../backend/daybites/agent/routing.py) 分开判断能否提出更正和能否新增草稿。普通文本不会因缺少某个动词而失去预览工具。明确只读、假设、拒绝修改等限制优先。 |
-| 回答缺项 | [Dialogue](../../backend/daybites/agent/dialogue.py) 判断当前回复接续哪项任务。[追问处理](../../backend/daybites/agent/clarification.py) 区分原份量和更正值，保存待补的目标、份量、总重或草稿归属。用[稳定引用](../../backend/daybites/agent/continuity.py)找回原行。 |
+| 回答缺项 | [Dialogue](../../backend/daybites/agent/dialogue.py) 判断当前回复接续哪项任务。[追问处理](../../backend/daybites/agent/clarification.py) 区分原份量和更正值，保存待补的目标、份量、总重、餐次、新名称或草稿归属。用[稳定引用](../../backend/daybites/agent/continuity.py)找回原行。 |
 | 调用模型 | [请求编排](../../backend/daybites/application/recognition.py) 先检查确定性快捷操作。需要模型时，[主循环](../../backend/daybites/harness.py) 从同一次响应读取动作及可选的 `intent`。拆餐仅针对符合条件的新餐，仍可回到单次识别。 |
 | 调用工具 | [工具循环](../../backend/daybites/agent/tool_loop.py) 管理轮次与次数。[工具执行器](../../backend/daybites/infrastructure/tool_session.py) 检查本次登录、权限、参数、预算和新证据。只有用户显式选中的历史照片才能经过[照片复查](../../backend/daybites/infrastructure/media_review.py)检查授权和过期时间后发送给模型。 |
 | 核对差异 | 当日单项可直接提出候选。跨日和批量更正须先读取源行。直接候选、工具候选和对话内的份量快捷更正都要核对目标与操作。手工编辑和本地快捷指令经[提案服务](../../backend/daybites/application/proposals.py)在当前账本上试算。 |
 | 写入 | 模型没有提交工具。展示后才能确认当前提案，确认时再校验账号、版本、焦点、重复风险与快照。重复的确认请求可取回同一回执。 |
+
+## 一次提出几项要求
+
+[本轮计划](../../backend/daybites/agent/turn_plan.py)把本轮原话分为修改、保留条件和依赖修改结果的提问。关联任务、选择工具和生成预览共用这个判断。明确叫停会结束旧操作，单独插问会保留返回位置。
+
+批量更正时，模型可以随现有回复返回 `intent.actions`。每项包含本轮原话 `quote` 和字段 `field`。修改份量、餐次、日期、替换或移除分别用 `portion`、`meal`、`day`、`replace`、`remove`，并用 `target` 指向对应记录。依赖预览的汇总用 `summary`，无需指定单行。提供了动作清单时，[逐项核对](../../backend/daybites/agent/action_evidence.py)要求它与预览一致。未返回清单的模型仍要通过行号、目标、单位、数值和操作范围检查。
+
+例如「主菜改成七十七克，配菜移到晚餐，再算今天热量」。主菜的新份量不能用于配菜。整组通过检查后，服务端在账本副本上换算总量。无法确定查询范围会提示补充，不会把原记录的总量当作更正后的数字。
+
+读到明确份量时，先将数字和单位一起绑定到具体食物。克重用 `grams`，容量用 `milliliters`。草稿、只读试算、修改预览和写入均核对原单位。旧任务中没有单位的绝对数量仍按克解释。混合修改必须逐项匹配，任一项的单位冲突会阻止整批预览。识别和营养复核共用[单位说明](../../backend/daybites/prompts.py)，复核不能把用户给出的计量单位换掉。
+
+首次识别和追加草稿都检查[明确排除的食物](../../backend/daybites/domain/intake.py)。例如「没喝牛奶」不能生成一行牛奶，「不加糖的豆乳」仍可以记录豆乳。首次识别结果和明确排除的对象矛盾时，会请用户核对。当用户要求保留某一行时，即使模型重新报出不同的份量，[合并草稿](../../backend/daybites/domain/draft.py)仍保留用户编辑的值，独立核实的新增菜品可以追加。原草稿里已存在的菜要由用户手动移除。可用[食物范围测试](../../backend/tests/test_intake_scope.py)和[草稿测试](../../backend/tests/test_draft_evidence.py)复查。
+
+历史照片在网页上分两步选择。点「引用原图追问」后，发送时还要选择是否复查。只有「复查原图并发送」携带相同的引用和本轮确认。旧接口仍兼容原有的显式引用。撤销或拒绝复查优先，模型的工具请求、回复和历史对话都不能替用户授权。如果不希望再传图，请直接选「仅发送文字」或取消引用。自然语言判断只作额外保护。
+
+### 指代和跨日
+
+- 有选项时，先区分在问哪一份，还是插问全天或某餐合计。只有选项能核对、后半句有独立汇总范围时才直接读账本。查询结束仍能回到原任务。[选择与插问测试](../../backend/tests/test_selection_aside.py)
+- 调整草稿时，明确的类别指代须在原草稿中唯一对应一行，单位、份量仍需核对。常用食物按完整名称匹配，饮品等也可用原行已有的类别。不同类别共存、重名和混合菜的处理见[指代测试](../../backend/tests/test_draft_reference.py)。类别只用于确定目标，不能替用户换营养数据。
+- 新稿优先保留手选餐次，客户端没给餐次时可以从明确的单餐表述恢复。[餐次测试](../../backend/tests/test_meal_assignment.py)
+- 用餐日期可以补填，会话日期固定在发起任务的那一天。跨日后仍在原会话完成同步和确认。有未过期的昨日草稿或预览时，今天的任务列表只带一个提示字段 `previousPending`，打开昨日待办才读取内容。未上传的照片会留在当前页并暂停识别。[跨日操作](../../tests/editable-draft.ts)
 
 ## 为什么问号不会关掉改账工具
 
@@ -59,8 +86,18 @@ backend/.venv/bin/python evals/verify.py --browsers chromium webkit
 | 为什么没有卡片？ | 对照 `modelAction`、`intent`、`denial`、`lastToolError`、`missing` 和最终 `outcome`。 |
 | 用户是否看到了卡片？ | `proposals` 区分未收到展示回执、已展示待确认、已取消、冲突和已提交。收到展示回执不能证明用户读过内容。 |
 
+在 `routing.counts` 下还可以核对以下计数。
+
+- `withoutModel` 统计没有模型调用的对话请求，包括规则直接完成的操作。结合 `path` 看实际走了哪条路径。
+- `recoveredBatch` 记录一次明确要求调整多项、模型仅返回其中一项时，成功补齐的整批预览。仅当每个分句都能独立确定唯一原行、相同的计量单位和目标份量，且模型返回的那一项与原话一致，才经同一套工具先查后提议。无法核对全批时，不会提交其中一部分。
+- `summaryRequested` 与 `summaryCompleted` 分别统计修改后需要汇总和完成汇总的次数。`patchApplied`、`patchRejected`、`missingAddition` 记录草稿改动、拒绝改动和漏加食物。
+- `reviewRequested`、`reviewWithheld` 和 `reviewCompleted` 反映服务端收到引用、确认缺失或撤回、取回复查结果的次数。只发文字时网页不提交照片引用。
+- `historyRuns`、`historyTrimmed` 记录做过历史选择和发生截断的轮数。`historyKept`、`historyDropped` 是完整消息轮数，`historyUnits` 是保留文本占用的 UTF-16 代码单元数。它们与服务商的计费词元分开统计。
+
 新增诊断字段限枚举、布尔值和计数。临时任务工作区仍需保留待确认资料，聊天和用户主动提交的反馈另有各自的存储路径。观测脚本不导出正文、账号、原图或模型参数。汇总只反映保留期内的事件，不能直接当作意图识别准确率。
 
 ## 配置与回退
+
+[批量改账](../../backend/daybites/domain/units.py)只要包含容量修改就使用 `batchWithVolume`，其他批次沿用 `batch`。若把毫升字段混入旧格式，旧版可能忽略它，只处理同组里认识的字段。独立的操作类型让旧版在写入前拒绝整批请求。回退期间请保留这类预览，恢复支持该类型的版本后再核对、确认。过期、切换账号或原账变化时仍需重新核对。对应的[接口测试](../../backend/tests/test_volume_edits.py)覆盖了按克、按毫升和两者混合的批次。
 
 新策略为 `v2.continuity.portions.evidence.nutrition.routing`。`routing` 依赖 `continuity` 和 `evidence`。建议先在独立账号或隔离副本验证再放量。切回 `v2.continuity.portions.evidence.nutrition` 后新任务按上版运行，已经开始的任务继续使用创建时的版本。移除新代码前应等这些任务结束或过期。此变更沿用现有任务、事件和回执表。

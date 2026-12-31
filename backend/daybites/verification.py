@@ -1,6 +1,35 @@
 from pydantic import StrictInt, TypeAdapter
 
+from .domain.draft_evidence import serving_units
 from .schema import Meal, Nutrition
+
+
+def needs_item_review(items, draft):
+    """Count proposed edits, not a long draft repeated alongside one change."""
+    if len(items) < 3:
+        return False
+    changed = 0
+    for item in items:
+        index = item.draftRow
+        if index and index <= len(draft) and not item.changeQuote:
+            original = draft[index - 1]
+            if (item.name, item.unit, item.amount) == (
+                original.name,
+                original.unit,
+                original.amount,
+            ):
+                continue
+        changed += 1
+    return changed >= 3
+
+
+def unit_conflicts(text, items):
+    stated = serving_units(text, [item.name for item in items])
+    return {
+        item.name: stated[item.name]
+        for item in items
+        if item.name in stated and stated[item.name] != item.unit
+    }
 
 
 async def repair(pred, ctx, ask):
