@@ -83,6 +83,62 @@ def paired_rows(groups, n, size):
     }
 
 
+def photo_preview(pred, req, state):
+    """Recover independently valid estimates, never invent a file or a portion."""
+    if not req.photo_draft or req.text or pred.hasLabel or pred.action != "update":
+        raise ValueError("not a standalone photo draft")
+    groups = pred.photoGroups or []
+    try:
+        paired_rows(groups, len(req.photos), len(pred.foods))
+    except ValueError:
+        # A screenshot or collage may contain several panels but only one
+        # uploaded file. Ignore the model's invalid associations for it.
+        # With multiple files we cannot safely disambiguate them this way.
+        if len(req.photos) != 1 or not any(p.n > 1 for g in groups for p in g.photos):
+            raise
+        groups = []
+    accepted, omitted = [], []
+    for row, item in enumerate(pred.foods, 1):
+        # Keep the original image roles for each candidate. In particular,
+        # a paired after-photo still requires evidence for the amount eaten.
+        subset = [
+            g.model_copy(update={"items": [1] if row in g.items else []})
+            for g in groups
+        ]
+        one = pred.model_copy(update={"foods": [item], "photoGroups": subset})
+        try:
+            check_portions(one, [item.resolve(state)], req, state)
+        except (ValueError, OverflowError):
+            omitted.append(item.name)
+        else:
+            accepted.append(row)
+    if not accepted:
+        raise ValueError("no supported portion")
+    positions = {row: i for i, row in enumerate(accepted, 1)}
+    mapped = [
+        g.model_copy(
+            update={"items": [positions[i] for i in g.items if i in positions]}
+        )
+        for g in groups
+    ]
+    notice = "图片分组无法核对，已按图中食物预填估计量。请核对实际吃下的份量。"
+    if omitted:
+        notice = (
+            "已预填能核对的食物。以下食物的份量不确定，暂未计入，请补充："
+            + "、".join(omitted)
+        )
+    return pred.model_copy(
+        update={
+            "foods": [pred.foods[i - 1] for i in accepted],
+            "photoGroups": mapped,
+            "safePhotos": False,
+            "question": None,
+            "habit": None,
+            "reply": notice[:400],
+        }
+    )
+
+
 def rescale(food, grams, note):
     if food["unit"] != "g" or not 0 < grams <= 50000:
         raise ValueError("份量必须为有效克重。")

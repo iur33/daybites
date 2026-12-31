@@ -331,13 +331,15 @@ def scenario(c, key, observations):
         expect(not any(n for stage, n in observations[before:]), "declined")
         before = len(observations)
         if key == "visual_auto":
-            # No UI selection or retry token. The assistant decides whether
-            # the fresh question needs another look at an older image.
+            # A question alone cannot authorize reading an old image.
             answer = send(
                 c,
                 "我对刚才盘子里的数量有疑问，麻烦核实一下到底有几个红色圆形。以画面为准，只回答数量。",
                 consult="1",
             )
+            expect(not any(n for _, n in observations[before:]), "unselected_image")
+            expect(not answer["result"].get("proposal") and not ledger(c), "no_write")
+            return
         else:
             answer = send(
                 c,

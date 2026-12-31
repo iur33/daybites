@@ -24,7 +24,11 @@ class Fixture:
             body = "米饭有一小碗，配菜是擂椒。"
         elif stage == "audit":
             body = {"ok": True}
-        elif stage == "meal" and isinstance(data, list) and "核对烤鸡腿" in text:
+        elif stage == "meal" and isinstance(data, list) and payload.get("另起一餐"):
+            assert not text and not payload.get("草稿")
+            assert not payload.get("当天对话") and not payload["当日汇总"]["已入账明细"]
+            assert "刚刚入账的单品" not in payload
+            await asyncio.sleep(0.25)
             body = {
                 "action": "update",
                 "reply": "请核对鸡腿和米饭的可食重量。",
@@ -36,15 +40,31 @@ class Fixture:
                      "carbs":28, "protein":2, "fat":0.3, "fiberG":1, "sodiumMg":2},
                 ],
             }
+        elif stage == "meal" and "补一小碗毛豆" in text:
+            assert len(payload["草稿"]) == 2 and not isinstance(data, list)
+            body = {
+                "action": "update", "intent":{"kind":"draft"}, "reply":"已添加毛豆。",
+                "foods": [
+                    {"name":"毛豆", "amount":90, "unit":"g", "kcal":110,
+                     "draftRow":0, "changeQuote":"补一小碗毛豆",
+                     "carbs":9, "protein":10, "fat":4, "fiberG":5, "sodiumMg":7},
+                ],
+            }
+            if "米饭改到65克" in text:
+                assert payload["草稿"][1]["draftRow"] == 2
+                body["foods"].insert(0, {
+                    "name":"米饭", "amount":65, "unit":"g", "kcal":97.5,
+                    "draftRow":2, "changeQuote":"米饭改到65克",
+                    "carbs":18, "protein":1, "fat":0.2, "fiberG":0.6, "sodiumMg":1,
+                })
         elif stage == "meal" and "鸡腿旁边是番茄" in text:
             current = payload["草稿"]
             assert current[0]["amount"] == 125 and current[0]["kcal"] == 217.5
             body = {
                 "action": "update", "intent":{"kind":"draft"}, "reply":"已核对配菜。",
                 "foods": [
-                    {"name":"去皮烤鸡腿", "amount":150, "unit":"g", "kcal":230,
-                     "carbs":0, "fat":9, "protein":40, "fiberG":0, "sodiumMg":90},
                     {"name":"番茄", "amount":80, "unit":"g", "kcal":14,
+                     "draftRow":2, "changeQuote":"是番茄",
                      "carbs":3, "protein":1, "fat":0.2, "fiberG":0.5, "sodiumMg":3},
                 ],
             }

@@ -4,7 +4,7 @@ import { useState, useRef, type RefObject } from "react";
 import { Plus, X, ArrowUp } from "lucide-react";
 import { VoiceInput } from "./VoiceInput";
 
-export type Photo = {file:File; url:string};
+import type { Photo } from "./usePhotoIntake";
 
 type ComposerProps = {
   day: string; editor: RefObject<HTMLTextAreaElement | null>;
@@ -15,12 +15,13 @@ type ComposerProps = {
   setError:(value:string)=>void; focused:boolean; setFocused:(value:boolean)=>void;
   closeDetails:()=>void; busy:boolean; compressing:boolean; inFlight:boolean;
   hasDraft:boolean; editing:boolean; hasRecords:boolean;
+  pausePhotos: () => void; photoEnabled: boolean;
 };
 
 export function Composer({
     day, editor, photos, onCrop, onRemove, add, voicing, setVoicing, voiceEnabled, voiceHint,
     text, setText, submitText, setError, focused, setFocused, closeDetails,
-    busy, compressing, inFlight, hasDraft, editing, hasRecords,
+    busy, compressing, inFlight, hasDraft, editing, hasRecords, pausePhotos, photoEnabled,
 }:ComposerProps){
   const [cropping,setCropping]=useState<Photo>();
   const picker=useRef<HTMLInputElement>(null);
@@ -30,7 +31,8 @@ export function Composer({
             <div className="thumbs">
               {photos.map((p, i) => (
                 <span key={p.url} className="pending-image">
-                  <button type="button" disabled={busy||compressing} aria-label={"裁剪照片"+(i+1)} onClick={()=>setCropping(p)}>
+                  <button type="button" disabled={busy||compressing} aria-label={"裁剪照片"+(i+1)}
+                    onClick={()=>{pausePhotos();setCropping(p)}}>
                     <img src={p.url} width="56" height="56" alt="待发送" />
                     <small>裁剪</small>
                   </button>
@@ -92,8 +94,9 @@ export function Composer({
           />
           <button
             type="button"
-            className="attach" disabled={!!busy}
+            className="attach" disabled={busy || compressing || !photoEnabled || voicing}
             aria-label="添加图片"
+            aria-describedby={photoEnabled && !voicing ? "photo-notice" : undefined}
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => picker.current?.click()}
           >
@@ -104,7 +107,7 @@ export function Composer({
             hidden
             type="file"
             multiple
-            disabled={!!busy}
+            disabled={busy || compressing || !photoEnabled || voicing}
             aria-label="选择图片"
             accept="image/*"
             onChange={(e) => {

@@ -2,14 +2,11 @@
 
 import asyncio
 import base64
-import json
 import re
 import time
 
 from ..domain.journal import require
 from ..harness import image_parts, messages
-from ..model import ModelError
-from .accounts import identity
 
 
 def declines_photos(text):
@@ -33,37 +30,6 @@ def read_images(db, owner, day, tid):
     ]
 
 
-def photo_index(db, owner, day, turns):
-    counts = dict(
-        db.execute(
-            "SELECT id,COUNT(*) FROM media WHERE owner=? AND day=? AND expires>? GROUP BY id",
-            (owner, day, int(time.time())),
-        )
-    )
-    groups = {}
-    active = None
-    for turn in turns:
-        if turn.day.isoformat() != day:
-            continue
-        if turn.id in counts:
-            active = turn.id
-            groups[turn.id] = {
-                "张数": counts[turn.id],
-                "原图说明": turn.ask[:220],
-                "解析摘要": (turn.photoText or turn.answer)[:320],
-            }
-        elif active and turn.answer.startswith("已记入 "):
-            groups[active]["随后入账回执"] = turn.answer[:300]
-            active = None
-        elif (
-            "张照片" in turn.ask
-            or "放弃草稿" in turn.answer
-            or "已清空草稿" in turn.answer
-        ):
-            active = None
-    return groups
-
-
 async def review_group(model, images, info, text):
     async with asyncio.timeout(18):
         response = await model.generate(
@@ -79,48 +45,3 @@ async def review_group(model, images, info, text):
     notes = (response.message.content or "").strip()[:2000]
     require(notes, "没有取得照片复查结果，请稍后再试。", 502)
     return {**info, "观察": notes}
-
-
-class PhotoLookup:
-    def __init__(self, store, token, owner, day, groups, question):
-        self.store, self.token, self.owner, self.day = store, token, owner, day
-        self.groups = list(groups.items())
-        self.question = question
-        self.index = [dict(info, 组号=i) for i, (_, info) in enumerate(self.groups, 1)]
-        self.spec = {
-            "type": "function",
-            "function": {
-                "name": "review_photo",
-                "description": "仅在本次问题需要核对原图细节时复查一组照片。组号来自可复查照片，每轮最多一次。",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "group": {
-                            "type": "integer",
-                            "minimum": 1,
-                            "maximum": len(self.groups),
-                        }
-                    },
-                    "required": ["group"],
-                    "additionalProperties": False,
-                },
-            },
-        }
-
-    async def review(self, model, arguments):
-        try:
-            args = json.loads(arguments)
-            n = args.get("group") if isinstance(args, dict) else None
-            if type(n) is not int or not 1 <= n <= len(self.groups) or len(args) != 1:
-                return None
-            tid, info = self.groups[n - 1]
-            with self.store.connection() as db:
-                require(
-                    identity(db, self.token)["owner"] == self.owner, "会话已变化", 401
-                )
-                images = read_images(db, self.owner, self.day, tid)
-            if len(images) != info["张数"]:
-                return None
-            return await review_group(model, images, info, self.question)
-        except (ValueError, ModelError, TimeoutError):
-            return None

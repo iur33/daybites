@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { feedbackDraft, missingPhotoFood, reviewPhoto, photoRetry, replyText, mergeTurns, snapshot, windowContext } from "../src/lib/chat-window";
+import { feedbackDraft, missingPhotoFood, selectedPhotoTurn, replyText, mergeTurns, snapshot, windowContext } from "../src/lib/chat-window";
 import { isNutritionQuestion } from "../src/lib/nutrition-chat";
 import { applyMutation } from "./python-ledger";
 import { mutationSchema, type Entry, type Ledger } from "../src/lib/journal";
@@ -82,26 +82,16 @@ test("旧对话隐藏署名，保留复核状态和正文里的模型名称", ()
   assert.equal(replyText("回复使用 DeepSeek 分析"),"回复使用 DeepSeek 分析");
 });
 
-test("只在连续澄清未解决的份量时带回原图和原餐次", () => {
-  const first = {day, id:"p", photoCount:3, ask:"3 张照片 · 昨天晚餐", answer:"份量证据不一致，请补充实际吃下的克数。"};
-  const second = {day, ask:"第三张是餐后", answer:"请补充份量"};
-  assert.deepEqual(photoRetry([first, second], day, "不要，你自己估"), {
-    id:"p", caption:"昨天晚餐", text:"昨天晚餐\n第三张是餐后\n不要，你自己估",
-  });
-  assert.equal(photoRetry([first], day, "别估了"), undefined);
-  assert.equal(photoRetry([first, {...second, snapshot:"已出草稿"}], day, "按图再估"), undefined);
-  assert.equal(photoRetry([first, {...second, ask:"别的事情"}], day, "自己估"), undefined);
-  assert.equal(photoRetry([first], "2026-12-19", "按图再估"), undefined);
-});
-
-test("已入账后按需复查同日原图，普通追问不发送图片引用", () => {
-  const photo = {day, id:"meal", photoCount:2, ask:"猪肉50g", answer:"请核对", snapshot:"肉沫茄子擂饭/620g"};
-  const turns = [photo, {day, ask:"",answer:"已记入 "+day+" 午餐 · 肉沫茄子擂饭 · 830 kcal"}];
-  assert.equal(reviewPhoto(turns, day, "你再看看米饭到底有多少，以及那个不是酸菜是擂椒"), "meal");
-  assert.equal(reviewPhoto(turns, day, "米饭多少克"), undefined);
-  assert.equal(reviewPhoto(turns, day, "不用再看图"), undefined);
-  assert.equal(reviewPhoto(turns, day, "再看看早餐"), undefined);
-  assert.equal(reviewPhoto(turns, "2026-12-19", "再看看"), undefined);
+test("只有本轮明确选中的同日照片可复查，文字不能推选历史图片", () => {
+  const first = {day, id:"one", photoCount:2, ask:"昨天晚餐", answer:"我来复查原图。"};
+  const last = {day, id:"two", photoCount:1, ask:"再看前一组", answer:"复查照片"};
+  const turns = [first, last];
+  assert.equal(selectedPhotoTurn(turns,day), undefined);
+  assert.equal(selectedPhotoTurn(turns,day,"one"), first);
+  assert.equal(selectedPhotoTurn(turns,day,"two"), last);
+  assert.equal(selectedPhotoTurn(turns,day,"missing"), undefined);
+  assert.equal(selectedPhotoTurn([{...last,photoCount:0}],day,"two"), undefined);
+  assert.equal(selectedPhotoTurn(turns,"2026-12-19","one"), undefined);
 });
 
 test("反馈只预填用户的文字，区分普通提问和补估", () => {

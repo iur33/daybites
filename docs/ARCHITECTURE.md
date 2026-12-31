@@ -88,7 +88,7 @@ flowchart TD
 
 ### 第一步 · 判断这句话接在哪里
 
-1. [Chat.send](../src/app/lab/Chat.tsx) 收集文字、照片、当前草稿和日期。[planTurn](../src/client/turn-routing.ts) 检查能否在本地处理取消、日期选择、快捷查询等操作。语音先由[转写接口](../backend/daybites/web/voice.py)转成可编辑文字，用户发送后才进入对话。
+1. [选图处理](../src/app/lab/usePhotoIntake.ts)在本机压缩照片，默认自动发起独立识别。输入框中未发送的文字、之前的对话和待确认内容都不随照片提交。普通消息由 [Chat.send](../src/app/lab/Chat.tsx) 和 [planTurn](../src/client/turn-routing.ts) 结合当前任务处理。语音先由[转写接口](../backend/daybites/web/voice.py)转成可编辑文字，用户发送后才进入对话。
 2. 网页从 `GET /api/chat-day` 读取对话和可用能力。[TaskApi.recognize](../src/client/task-api.ts) 发出 `POST /api/v2/turns`。这条路径用 `kind=meal` 发送自然语言，咨询也可能从这里进入。不能只根据 `kind` 断定用户想写账。
 3. [submit](../backend/daybites/web/runtime_api.py) 校验会话并解析请求。[Turns.admit](../backend/daybites/application/turns.py) 决定它和原任务的关系，交给通用内核受理。网页可以先收到表示“已受理、仍在执行”的 HTTP 202，再按任务编号查询进度。
 
@@ -150,7 +150,7 @@ flowchart TD
 | `search_history`、`search_food_library` | 检索历史食物或个人食品库 | 同名命中不代表用户选中了某一行 |
 | `calculate_nutrition` | 按给定克重换算已记食物 | 计算结果不会自行写入账本 |
 | `propose_changes` | 一次预览本轮要调整的记录 | 必须先读原行，再单独提案。同一轮同时查询和提案时，查询结果还来不及作为提案依据 |
-| `review_photo` | 在有可复查图片且获准时读取旧图 | 没有授权、图片已过期或用户拒绝时不能使用 |
+| `review_photo` | 用户点「引用原图追问」后，由服务端复查选中的一组图片 | 主模型不能自行调取。按账号、对话日和有效期核对，过期或撤销时不再读取 |
 
 **两条预览路径。** 当日目标明确的单项更正可以由规则或模型直接提出候选。跨日和批量更正走先读取来源、再提交工具提案的路径。直接候选也要核对目标和操作。排查时看候选是否正确、是否通过校验，不能把“没调用工具”一概当成失败。
 

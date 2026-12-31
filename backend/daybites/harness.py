@@ -20,8 +20,8 @@ from .context import MARKER, MEALS, build, encode
 from .domain.rice import apply_meal_reference
 from .memory import habit_offer, personalize, verify_label
 from .model import Model, ModelError
-from .portion import Group, Measures, Portion, check_portions
-from .prompts import PHOTO_AUDIT, PHOTO_COVERAGE, PROMPTS, turn_prompt
+from .portion import Group, Measures, Portion, check_portions, photo_preview
+from .prompts import PHOTO_AUDIT, PHOTO_COVERAGE, PHOTO_DRAFT, PROMPTS, turn_prompt
 from .schema import Amount, Meal, Name, Number, Nutrition, Request, Snapshot
 from .tools import Session, records
 from .verification import repair, supplement
@@ -30,6 +30,8 @@ Estimate = Number | tuple[Number, Number]
 
 
 class Item(BaseModel):
+    draftRow: int | None = Field(None, strict=True, ge=0, le=20)
+    changeQuote: str | None = Field(None, max_length=800)
     portion: Portion | None = None
     measures: Measures | None = None
     explicitAmount: bool = False
@@ -290,7 +292,6 @@ class Harness:
         state: Snapshot,
         *,
         photo_review=None,
-        photo_lookup=None,
         part_of=None,
         correction_row=None,
         linked=False,
@@ -329,7 +330,7 @@ class Harness:
             session = Session(state, req.windowDay, edit)
             ctx["允许改账"] &= edit
             ctx["允许查询后批量预览"] = edit and self.policy.rounds > 0
-        loop = ToolLoop(session, linked, tool_stats, photo_lookup, gateway, self.span)
+        loop = ToolLoop(session, linked, tool_stats, gateway, self.span)
         tools = loop.visible(ctx, not turn.photos and self.policy.rounds > 0)
         target = trusted_target if linked else recent_photo_target(req, state)
         if ctx["模式"] == "只读咨询" or (route and route.answering == "total"):
@@ -355,9 +356,7 @@ class Harness:
         timeout = self.policy.multi_seconds if turn.multi else self.policy.seconds
         async with asyncio.timeout(timeout):
             try:
-                msg = await loop.complete(
-                    turn.generate, self.model, self.policy, history, tools, ctx
-                )
+                msg = await loop.complete(turn.generate, self.policy, history, tools)
                 pred, msg = await turn.validated(msg, ctx, history)
             except StopTools as err:
                 return turn.result("keep", str(err)) if str(err) else turn.clarify(loop)
@@ -377,6 +376,12 @@ class Harness:
                 raise ModelError("invalid meal response") from None
             if share_query:
                 return turn.bill(pred, bounds, bill_context)
+            if req.photo_draft and not req.text and ctx["模式"] != "只读咨询":
+                # This operation cannot revise a receipt, even if the model
+                # incorrectly asks for one. Always reach the image verifier.
+                if pred.action != "update":
+                    pred.action = "keep"
+                return await turn.draft(pred, ctx, msg)
             if answer := turn.answer(pred, loop):
                 return answer
             if result := await turn.correction(pred, loop, ctx, target):
@@ -690,6 +695,17 @@ class MealTurn:
         if pred.action == "update" and not pred.foods:
             pred.action = "keep"
         pred, audit = await self.audit(pred, ctx, msg)
+        if (
+            req.photo_draft
+            and not req.text
+            and pred.action == "keep"
+            and not pred.orderItems
+        ):
+            return self.result(
+                "keep",
+                "还没能确定可食份量。请补充食物和吃下的量，或点「查热量 · 手动记」。账本未变。",
+                audit=audit,
+            )
         if multi and pred.action == "update":
             original = [f.meal for f in pred.foods]
             if not await repair(pred, ctx, self.ask):
@@ -704,6 +720,14 @@ class MealTurn:
     async def audit(self, pred, ctx, msg):
         req, state, photos, multi = self.req, self.state, self.photos, self.multi
         audit = "skipped"
+        recover = (
+            req.photo_draft
+            and not req.text
+            and pred.action == "keep"
+            and not pred.orderItems
+            and not pred.hasLabel
+            and ctx["模式"] != "只读咨询"
+        )
         combine = bool(
             photos
             and ctx["模式"] != "只读咨询"
@@ -715,12 +739,21 @@ class MealTurn:
                 req.text,
             )
         )
-        if (pred.action == "update" and (photos or multi or len(pred.foods) >= 3)) or (
-            combine and pred.action == "keep"
+        if (
+            recover
+            or (pred.action == "update" and (photos or multi or len(pred.foods) >= 3))
+            or (combine and pred.action == "keep")
         ):
             audit = "check"
             review_input = {"context": ctx, "初稿": json.loads(msg.content)}
+            if recover:
+                # No model prose about earlier meals enters the second look.
+                # Reuse the normal verification budget instead of a third call.
+                review_input = {"context": ctx, "图文核对": PHOTO_DRAFT}
+                self.photo_text = ""
             if photos:
+                if req.photo_draft:
+                    review_input["本次上传文件数"] = len(photos)
                 if combine and (
                     not any(g.items for g in pred.photoGroups or [])
                     or re.search("未计入|没计入|未记|未算|没算|未包含", pred.reply)
@@ -743,7 +776,8 @@ class MealTurn:
                         "audit",
                         messages(
                             PROMPTS["evidenceAudit"]
-                            + (PHOTO_AUDIT + PHOTO_COVERAGE if photos else ""),
+                            + (PHOTO_AUDIT + PHOTO_COVERAGE if photos else "")
+                            + (PHOTO_DRAFT if req.photo_draft else ""),
                             review_input,
                             photos,
                         ),
@@ -753,13 +787,13 @@ class MealTurn:
                     raise ModelError("unexpected audit tools")
                 check = json.loads(review.content or "")
                 if isinstance(check, dict) and check.get("ok") is True:
-                    audit = "passed"
+                    audit = "check" if recover else "passed"
                 else:
                     fixed = Prediction.model_validate(check)
                     if fixed.action == "update" and fixed.foods:
                         fixed.hasLabel |= pred.hasLabel
                         fixed.safePhotos &= pred.safePhotos
-                        if photos:
+                        if photos and not recover:
                             check_portions(
                                 fixed,
                                 [f.resolve(state) for f in fixed.foods],
@@ -798,9 +832,17 @@ class MealTurn:
                 )
             )
         )
+        notice = ""
         try:
             if foods:
-                estimates, used_net = check_portions(pred, foods, req, state)
+                try:
+                    estimates, used_net = check_portions(pred, foods, req, state)
+                except (ValueError, OverflowError):
+                    pred = photo_preview(pred, req, state)
+                    notice = pred.reply
+                    self.photo_text = ""
+                    foods = [item.resolve(state) for item in pred.foods]
+                    estimates, used_net = check_portions(pred, foods, req, state)
                 if any(
                     item.amount != food["amount"]
                     for item, food in zip(pred.foods, foods, strict=True)
@@ -864,8 +906,21 @@ class MealTurn:
         ):
             offers = []
         output = self.result(
-            pred.action, pred.reply, foods=foods, offers=offers, audit=audit
+            pred.action,
+            notice or pred.reply,
+            foods=foods,
+            offers=offers,
+            audit="check" if notice else audit,
         )
+        # Older task policies may also receive structured row references.
+        # Preserve them when an actual draft was supplied to the model.
+        if (
+            foods
+            and req.draft
+            and (not self.route or self.route.draft)
+            and any(f.draftRow is not None for f in pred.foods)
+        ):
+            output["draftRows"] = [(f.draftRow, f.changeQuote) for f in pred.foods]
         if foods and photos:
             if not output.get("photoText"):
                 output["photoText"] = "；".join(

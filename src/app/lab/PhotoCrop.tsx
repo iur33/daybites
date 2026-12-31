@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { Photo } from "./Composer";
+import type { Photo } from "./usePhotoIntake";
 import { compressImage } from "@/client/photos";
 import styles from "./PhotoCrop.module.css";
 

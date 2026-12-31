@@ -301,6 +301,11 @@ def test_disambiguate_scope_after_reload(menu, which):
         ("150克那份", 80),
         ("150g的", 80),
         ("第二份，改成65克", 65),
+        ("第二份改到六十五克", 65),
+        ("第二份，现在要改成九十克", 90),
+        ("第二份，现在想调整为九十四克", 94),
+        ("后面那份改为92g", 92),
+        ("150克那份调整到一百零三克", 103),
         ("150克那一份，改为75克", 75),
         ("第二份，按之前说的", 80),
     ],
@@ -313,6 +318,42 @@ def test_selection_is_not_the_new_weight(menu, choice, expected):
     assert display(t)["rows"][0]["before"]["amount"] == 150
     assert amount(t) == expected and not calls
     assert [x["amount"] for x in c.get(LEDGER).json()["entries"]] == [100, 70, 150]
+
+
+@pytest.mark.parametrize("name", ["杏鲍菇", "杂粮粥"])
+def test_countermand_selects_a_row_but_retires_the_old_operation(menu, name):
+    c, _, _, _, _, calls = menu
+    c.post(LEDGER, json=save(item(name, amount=110), item(name, amount=175))).raise_for_status()
+    first = send(c, f"午餐{name}调到85克")
+    changed = send(c, "后面那份，不是要改成85克", first)
+    assert changed["status"] == "waiting_input" and not changed["result"].get("proposal")
+    after = send(c, "123克", changed)
+    assert display(after)["rows"][0]["before"]["amount"] == 175
+    assert amount(after) == 123 and not calls
+    assert c.get(LEDGER).json()["entries"][-1]["amount"] == 175
+
+
+def test_new_operation_after_a_selection_does_not_also_resize(menu):
+    c, _, _, q, _, _ = menu
+    c.post(LEDGER, json=save(item(amount=185))).raise_for_status()
+    first = send(c, "午餐米饭调到82克")
+    q.append([correction("move", row=3)])
+    after = send(c, "第二份移到晚餐", first)
+    row = display(after)["rows"][0]
+    assert row["before"]["meal"] == "lunch" and row["after"]["meal"] == "dinner"
+    assert row["before"]["amount"] == row["after"]["amount"] == 185
+    assert c.get(LEDGER).json()["entries"][-1]["meal"] == "lunch"
+
+
+@pytest.mark.parametrize("change", ["最后秤上显示九十四克", "归到晚餐", "等我想清楚"])
+def test_model_may_not_reintroduce_a_stale_value(menu, change):
+    c, _, _, q, _, _ = menu
+    c.post(LEDGER, json=save(item(amount=185))).raise_for_status()
+    first = send(c, "午餐米饭调到80克")
+    q.append([correction("grams", row=3)])
+    after = send(c, "第二份，" + change, first)
+    assert not after["result"].get("proposal")
+    assert c.get(LEDGER).json()["entries"][-1]["amount"] == 185
 
 
 def test_unmatched_or_nonunique_weight_does_not_replace_the_pending_value(menu):
@@ -556,19 +597,22 @@ def test_readonly_photo_verification_has_one_image_call_and_no_proposal(menu):
     )
     assert len(calls) == 1 and "review_photo" not in str(calls[0][2])
     calls.clear()
+    q.append([call("review_photo", {"group": 1})])
+    blocked = send(c, "盘里到底有几块？请按画面核实", consult="1")
+    assert [stage for stage, *_ in calls] == ["meal"]
+    assert not display(blocked).get("photoText") and "image_url" not in str(calls)
+    calls.clear()
     q.append(
         [
-            call("review_photo", {"group": 1}),
             {"stage": "photoReview", "message": {"content": "三块"}},
             answer([], "keep", reply="三块"),
         ]
     )
-    t = send(c, "盘里到底有几块？请按画面核实", consult="1")
+    t = send(c, "盘里到底有几块？请按画面核实", consult="1",
+             retryPhotoTurn=display(first)["photoTurn"])
     assert display(t)["photoText"] == "三块" and not t["result"].get("proposal")
-    assert [stage for stage, *_ in calls] == ["meal", "photoReview", "meal"]
-    assert "review_photo" in str(calls[0][2]) and "review_photo" not in str(
-        calls[-1][2]
-    )
+    assert [stage for stage, *_ in calls] == ["photoReview", "meal"]
+    assert "review_photo" not in str(calls[-1][2])
     for stage, inputs, tools, _ in calls:
         assert "propose_changes" not in str(tools)
         assert ("image_url" in str(inputs)) == (stage == "photoReview")

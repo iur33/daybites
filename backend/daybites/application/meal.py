@@ -6,6 +6,7 @@ from copy import deepcopy
 from agent_core.contracts import Fault, Output
 
 from ..agent.intent import DraftIntent, EditIntent, Sample
+from ..agent.utterance import draft_destination
 from ..context import MEALS, encode
 from ..domain.draft import preserve_edits, visible
 from ..infrastructure.conversation import exchange
@@ -81,13 +82,36 @@ def meal_output(scope, execution, fields, photos, data):
         p for p in (f"{len(photos)} 张照片" if photos else "", ask) if p
     )
     details = deepcopy(data)
+    if photos and fields.get("newMeal") == "1":
+        details["photoDraft"] = True
     if "routing" in execution.features:
         details["routingVersion"] = 1
     revision = details.pop("change", None)
-    reply = details["reply"]
+    links = details.pop("draftRows", None)
+    bound = task.workspace.get("draft")
     readonly = fields.get("consult") == "1" or bool(
         execution.route and execution.route.readonly
     )
+    previous = bound if execution.resized_draft else None
+    if bound and not readonly and not previous and not revision:
+        # A malformed patch or model-generated clear must not consume the
+        # preview. Reissue the same visible draft with a fresh confirmation.
+        try:
+            if details.get("action") == "clear":
+                raise ValueError("discard requires user control")
+            if details.get("foods"):
+                items = preserve_edits(bound, details["foods"], ask, links)
+                if len(items) > 20:
+                    raise ValueError("too many foods")
+                details["foods"] = items
+        except ValueError:
+            previous = bound
+            details.update(
+                action="update",
+                foods=bound["foods"],
+                reply="已保留原草稿。请直接编辑对应菜品，需要清空时点「放弃草稿」。",
+            )
+    reply = details["reply"]
     if execution.aside:
         details["preserveTask"] = True
     if revision and not readonly:
@@ -101,16 +125,20 @@ def meal_output(scope, execution, fields, photos, data):
         out.workspace["summary"] = out.display["reply"]
         reply = "拟修改 · " + out.display["reply"]
     elif details.get("foods") and not readonly:
-        bound = task.workspace.get("draft")
-        previous = bound if execution.resized_draft else None
-        if bound and not previous:
-            details["foods"] = preserve_edits(bound, details["foods"], ask)
         names = {food["name"] for food in details["foods"]}
+        meal = fields.get("selectedMeal", fields.get("draftMeal", "lunch"))
+        if previous:
+            meal = previous["meal"]
+        elif bound and (target := draft_destination(ask)):
+            # A whole-draft change applies also to rows omitted by the model.
+            # Do not mutate the revision that reset will restore.
+            meal = target
+            details["foods"] = [
+                {**food, "mealHint": None} for food in details["foods"]
+            ]
         draft = DraftIntent(
             day=previous["day"] if previous else fields.get("targetDay", fields["day"]),
-            meal=previous["meal"]
-            if previous
-            else fields.get("selectedMeal", fields.get("draftMeal", "lunch")),
+            meal=meal,
             choices=[c for c in bound["choices"] if c["name"] in names]
             if bound
             else [],
@@ -127,6 +155,10 @@ def meal_output(scope, execution, fields, photos, data):
             details.pop("habit", None)
         pending = {} if execution.end_context or readonly else deepcopy(task.workspace)
         pending.update(execution.waiting)
+        if details.get("photoDraft") and not readonly:
+            pending["photoDraft"] = True
+            if details.get("photoSeen"):
+                pending["photoSeen"] = True
         if (
             "continuity" in execution.features
             and not readonly
@@ -146,10 +178,14 @@ def meal_output(scope, execution, fields, photos, data):
         more = bool(details.get("question")) or bool(
             pending and details.get("action") == "keep" and not readonly
         )
-        if execution.route and more and (held := pending.get("draft")):
+        if more and (held := pending.get("draft")):
             # A clarification invalidates the old confirmation. Restore the
             # visible draft on reload without exposing its private sample.
             details["heldDraft"] = visible(held)
+            if pending.get("photoDraft"):
+                details["photoDraft"] = True
+                if pending.get("photoSeen"):
+                    details["photoSeen"] = True
             if first := pending.get("originalDraft"):
                 details["originalDraft"] = visible(first)
         out = Output(

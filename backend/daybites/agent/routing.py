@@ -25,6 +25,7 @@ from .utterance import (
     matched,
     meal_text,
     named_transfer,
+    normalize_grams,
     referenced_days,
     restriction,
     separate_meal,
@@ -208,6 +209,8 @@ class Route:
             facts["待补充"] = "整道菜总重"
         if self.draft:
             facts["待调整"] = "仅草稿"
+            for index, row in enumerate(ctx["草稿"], 1):
+                row["draftRow"] = index
         ctx["任务约束"] = facts
         for row in ctx["当日汇总"]["已入账明细"]:
             row["引用"] = "r" + str(row["行号"])
@@ -342,7 +345,11 @@ class Route:
     def quantity_error(self, old, new, batch, intent, moved):
         base = self.quantity_base(old, intent)
         # The numeric label of a selected row is not the user's desired amount.
-        request = self.instruction if self.answering == "target" else self.text
+        request = (
+            self.instruction if self.answering in ("scope", "target") else self.text
+        )
+        if self.answering:
+            request = normalize_grams(request)
         q = (
             item_quantity(request, old)
             if batch
@@ -350,6 +357,10 @@ class Route:
         )
         if q and new["amount"] != compute(q, base):
             return "wrong_quantity"
-        if (batch or moved) and not q and new["amount"] != old["amount"]:
+        if (
+            (batch or moved or self.answering)
+            and not q
+            and new["amount"] != old["amount"]
+        ):
             return "wrong_quantity"
         return None

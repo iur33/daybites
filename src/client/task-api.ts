@@ -23,6 +23,8 @@ export type DraftSpec = {
 };
 export type SummaryRow = Pick<Food, "amount" | "unit" | "name" | "nutrition" | "note"> & { day: string; meal: Meal };
 export type TaskDisplay = {
+  photoDraft?: boolean;
+  photoSeen?: boolean;
   routingVersion?: 1;
   preserveTask?: boolean;
   heldDraft?: Pick<DraftSpec, "day" | "meal" | "foods" | "choices">;
@@ -32,6 +34,7 @@ export type TaskDisplay = {
   exchange?: Turn;
   reply: string;
   question?: { title: string; options: string[] };
+  editChoices?: "scope" | string[];
   foods?: Food[];
   day?: string;
   meal?: Meal;
@@ -177,7 +180,7 @@ export class TaskApi {
     }
   }
 
-  propose(input: {draft: DraftSpec} | {edit: DayChange}, previous?: RuntimeTask, ask?: string) {
+  propose(input: {draft: DraftSpec} | {edit: DayChange} | {merge: {taskId:string; expectedVersion:number}}, previous?: RuntimeTask, ask?: string) {
     const clientTurnId=requestId();
     return this.once("proposals",{...input,...parent(previous),clientTurnId,windowDay:this.day,ask},clientTurnId);
   }

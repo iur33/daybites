@@ -98,7 +98,7 @@ def test_explicit_addition_keeps_other_foods_and_basis():
     old["basis"] = {"amount": 100, "unit": "g", "nutrition": old["nutrition"]}
     current = {"foods": [deepcopy(old)]}
     only_new = item("番茄")
-    assert preserve_edits(current, [only_new], "还有番茄") == [only_new, old]
+    assert preserve_edits(current, [only_new], "还有番茄") == [old, only_new]
     edited = preserve_edits(current, [item("鸡腿", amount=150)], "实际吃了鸡腿150克")[0]
     assert edited["nutrition"]["kcal"] == 165
     assert with_amount(edited, 100)["nutrition"]["kcal"] == 110
@@ -110,5 +110,6 @@ def test_partial_replacement_keeps_the_unmentioned_hand_edit():
     prior = {"foods": [chicken, item("米饭")]}
     tomato = item("番茄")
     assert preserve_edits(prior, [tomato], "米饭换成番茄") == [chicken, tomato]
-    assert preserve_edits(prior, [tomato], "全部换成番茄") == [tomato]
-    assert preserve_edits(prior, [tomato], "只留番茄") == [tomato]
+    # Missing rows alone cannot authorize destructive full replacement.
+    assert preserve_edits(prior, [tomato], "全部换成番茄") == [*prior["foods"], tomato]
+    assert preserve_edits(prior, [tomato], "只留番茄") == [*prior["foods"], tomato]

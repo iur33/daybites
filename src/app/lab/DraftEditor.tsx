@@ -70,7 +70,7 @@ export function DraftEditor(props: Props) {
           const selection = choices.find(c => c.name === f.name);
           return <div className="item" key={i + f.name}>
             <div>
-              {foods.length > 1 && (groups.length > 1 || f.mealHint) &&
+              {groups.length > 1 &&
                 <select aria-label={f.name + "的餐次"} value={f.mealHint ?? meal}
                   onChange={e => {
                     const value = e.target.value as Meal;

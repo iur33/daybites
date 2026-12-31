@@ -33,6 +33,17 @@ class PendingMedia:
 
 def stage(db, user, form, result, photos, day, *, execution=None):
     batch = plan_media(user, form, result, photos, day)
+    # Only compare exact bytes retained for this user's current conversation.
+    # This is an advisory signal. It never selects a meal or blocks a draft.
+    if form.get("newMeal") == "1" and any(
+        db.execute(
+            "SELECT 1 FROM media WHERE owner=? AND day=? AND expires>unixepoch() "
+            "AND length(jpeg)=? AND jpeg=? LIMIT 1",
+            (batch.owner, day, len(data), data),
+        ).fetchone()
+        for _, _, _, _, data, _ in batch.chat
+    ):
+        result["photoSeen"] = True
     if execution is not None:
         execution.pending_media = batch
     else:

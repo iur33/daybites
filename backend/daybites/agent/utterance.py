@@ -37,7 +37,9 @@ READ = re.compile(
 )
 # A question word asks for missing information. A question mark on its own
 # is also common on polite edits and on answers to a clarification.
-INTERROGATIVE = re.compile(r"(?:什么|哪[些一几种个天顿餐]|为[何啥]|谁).*\?$")
+INTERROGATIVE = re.compile(
+    r"(?:什么|哪[些一几种个天顿餐]|为[何啥]|谁|怎样|怎么样|如何).*\?$"
+)
 COUNT_QUESTION = re.compile(
     r"(?<![十百千万这那前后近第有每\d])几(?:顿|餐|样|种|道|次|份|个|笔|克|毫升)"
     r"(?:(?:了|呢|啊|呀)?|.*\?)$"
@@ -177,6 +179,41 @@ def grams(text):
     return None
 
 
+_DIGITS = "零一二三四五六七八九"
+_SPOKEN_GRAMS = re.compile(
+    r"(?<![点\d零一二两三四五六七八九十百千万])([零一二两三四五六七八九十百千]{1,9})(?=克|[gG])"
+)
+
+
+def normalize_grams(text):
+    """Read explicit metric amounts, leaving shorthand and ranges ambiguous."""
+
+    def number(match):
+        original = match[0]
+        rest = original.replace("两", "二")
+        value = 0
+        last = 10000
+        for scale, unit in ((1000, "千"), (100, "百"), (10, "十"), (1, "")):
+            if not rest:
+                break
+            if unit and unit not in rest:
+                continue
+            prefix, rest = rest.split(unit, 1) if unit else (rest, "")
+            if not value and scale == 10 and not prefix:
+                prefix = "一"
+            if value and last > scale * 10:
+                if not prefix.startswith("零"):
+                    return original  # 一百五 could mean either 105 or 150.
+                prefix = prefix[1:]
+            if len(prefix) != 1 or prefix not in _DIGITS[1:]:
+                return original
+            value += _DIGITS.index(prefix) * scale
+            last = scale
+        return str(value)
+
+    return _SPOKEN_GRAMS.sub(number, text)
+
+
 FINAL_AMOUNT = re.compile(
     r"(?:[到至为成是按]|实际[吃喝]了?|只[吃喝]了?|总[重量])(?:大约|约)?\d"
 )
@@ -289,6 +326,22 @@ def source_scope(text):
 
 def source_meals(text):
     return source_scope(meal_text(text))[1]
+
+
+def draft_destination(text):
+    """Only a standalone assignment about the whole draft sets its meal."""
+    text = meal_text(compact(text))
+    if len(re.findall(MEAL_LABEL, text)) != 1 or restriction({"text": text}):
+        return None
+    for clause in re.split("[,。;]", text):
+        change = re.fullmatch(
+            rf"(?:把|将)?(?:这[顿餐]|整[顿餐]|草稿|餐次)"
+            rf"(?:{DESTINATION.pattern}|{ASSIGN_MEAL})({MEAL_LABEL})",
+            clause,
+        )
+        if change:
+            return MEAL_IDS[change[1]]
+    return None
 
 
 def named_transfer(rows, text):

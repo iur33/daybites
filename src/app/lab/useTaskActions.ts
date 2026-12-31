@@ -215,7 +215,9 @@ export function useTaskActions(props:Props) {
 
   async function run(form:FormData, fresh:boolean, signal:AbortSignal, progress:(s:string)=>void) {
     const api=client();
-    if(draft && !fresh)await sync(draft);
+    // A new photo can arrive during the manual-edit debounce. Save that
+    // revision before parking it, without attaching it to the new request.
+    if(draft)await sync(draft);
     await chain.current;
     const previous=current.current;
     let t:RuntimeTask;
@@ -226,7 +228,18 @@ export function useTaskActions(props:Props) {
     } catch (error) {
       // A continuation invalidates the prior proposal as soon as the server accepts it.
       // Never let an old confirmation button stay active after a failed continuation.
-      if(api===channel.current && previous && !fresh){
+      if(api===channel.current && previous && fresh && previous.result.proposal) {
+        // Starting another upload may invalidate the old presentation even
+        // when the new task is later cancelled. Recheck before confirming.
+        const list = await api.active().catch(() => undefined);
+        if (api===channel.current && current.current===previous) {
+          const focus = list?.tasks.find(t => t.taskId===list.focus);
+          const saved = list?.tasks.find(t => t.taskId===previous.taskId);
+          activateNext.current = !focus && saved?.version===previous.version;
+          bind({...previous},synced.current);
+          if (list) stash(list.tasks.filter(t=>t!==saved && actionable(t)));
+        }
+      } else if(api===channel.current && previous && !fresh){
         seen.current=undefined;publish(undefined);
         await reload().catch(()=>{});
       }
@@ -255,6 +268,25 @@ export function useTaskActions(props:Props) {
     if(previous&&!keep)stash(all=>[previous,...all.filter(o=>o.taskId!==previous.taskId)]);
     bind(t,"",true);
     if(t.result.display)latest.current.saved(t.result.display);
+  }
+
+  async function merge(other: RuntimeTask) {
+    if (!draft || busy) return;
+    latest.current.progress("正在合并草稿");
+    try {
+      const photo = await sync(draft);
+      const api = client();
+      const joined = await api.propose({
+        merge: { taskId: other.taskId, expectedVersion: other.version },
+      }, photo);
+      protect(api);
+      stash(list => list.filter(t => t.taskId !== other.taskId));
+      bind(joined, signature(joined.result.display), true);
+    } catch (err) {
+      latest.current.error((err as Error).message);
+    } finally {
+      latest.current.progress("");
+    }
   }
 
   async function confirm(text?:string,acknowledge?:string){
@@ -314,7 +346,7 @@ export function useTaskActions(props:Props) {
     activateNext.current=true;
     bind(t,signature(t.result.display),true);
   }
-  return { connect, reload, enabled, features, selected, others, run, sync, edit, confirm, discard, resume, park,
+  return { connect, reload, enabled, features, selected, others, run, sync, edit, confirm, discard, resume, park, merge,
     failure:failure?.key===visibleKey?failure:undefined, recover,
     managing: enabled || !!selected, ready: !!shown && visible && shown.proposalId===ref?.proposalId,
     syncing, activeEdit:selected?.result.display?.operation==="edit"?selected.result.display:undefined,

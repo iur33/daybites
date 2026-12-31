@@ -121,6 +121,10 @@ class Request(Input):
     localTime: str | None = Field(None, pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
     photos: list[str] = Field(default_factory=list, max_length=3)
 
+    @property
+    def photo_draft(self):
+        return self.newMeal and bool(self.photos)
+
     @model_validator(mode="after")
     def validate_turn(self):
         if not self.text.strip() and not self.photos:

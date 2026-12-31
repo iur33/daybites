@@ -1,7 +1,6 @@
 """Continue a specific question from a verified workspace, never assistant prose."""
 
 import re
-from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date
 
@@ -9,7 +8,14 @@ from ..context import MEALS, consult
 from ..domain.draft import with_amount
 from ..schema import Request, Snapshot
 from ..tools import Session, records, resize
-from .clarification import Question, ask_for, question_from, ref_for, select_target
+from .clarification import (
+    SCOPE_ONLY,
+    Question,
+    ask_for,
+    question_from,
+    ref_for,
+    select_target,
+)
 from .continuity import (
     AMOUNT_ONLY,
     NO_ACTION,
@@ -28,29 +34,48 @@ from .utterance import (
     READ,
     REMOVE,
     REPLACE,
+    compact,
     compute,
     matched,
     meal_text,
+    normalize_grams,
     quantity,
     recorded_scope,
     total_weight,
 )
 
 
-def resize_draft(draft, instruction, q):
-    """Apply one gram correction to a server-owned draft without reconstructing other foods."""
-    if not draft or not q or REMOVE.search(instruction) or REPLACE.search(instruction):
+def amount_clause(text):
+    """A shortcut must consume the whole instruction, including any suffix."""
+    text = normalize_grams(text)
+    if QUANTITY.fullmatch(text) or AMOUNT_ONLY.fullmatch(text):
+        return quantity(text)
+    return None
+
+
+def resize_draft(draft, instruction):
+    """Only a single named row and a complete amount can bypass interpretation."""
+    if not draft:
         return None
-    foods = deepcopy(draft["foods"])
-    targets = [food for food in foods if food["name"] in instruction]
+    foods = draft["foods"]
+    targets = [
+        (i, name)
+        for i, f in enumerate(foods)
+        if (name := compact(f["name"])) and name in instruction
+    ]
     if len(targets) != 1:
         return None
-    food = targets[0]
-    n = compute(q, food)
+    index, name = targets[0]
+    food = foods[index]
+    prefix, _, rest = instruction.partition(name)
+    if not re.fullmatch(r"(?:请)?(?:帮我)?把?(?:草稿[里中]?的?)?", prefix):
+        return None
+    n = compute(amount_clause(rest), food)
     if not n:
         return None
     try:
-        foods[foods.index(food)] = with_amount(food, n)
+        foods = list(foods)
+        foods[index] = with_amount(food, n)
     except ValueError:
         return None
     return {
@@ -228,10 +253,18 @@ class Dialogue:
         """Use a stable selection, never a newly added ledger row."""
         route, text = self.route, self.text
         field, instruction = question["field"], question["instruction"]
-        q = quantity(text) or question["quantity"]
+        q = quantity(text)
+        if field == "scope":
+            if SCOPE_ONLY.fullmatch(text):
+                q = question["quantity"]
+            elif re.search("不|没|别|取消|作废", text):
+                q = None
+            elif recorded_scope(text):
+                instruction = text
         if field == "scope" and ("草稿" in text or "前者" in text):
-            route.draft, route.instruction = True, instruction
-            return self.edit_draft(instruction, q)
+            route.draft = True
+            route.instruction = instruction if SCOPE_ONLY.fullmatch(text) else text
+            return self.edit_draft(route.instruction)
         pairs = list(stable_rows(question["refs"], self.state, self.ctx))
         if (
             route
@@ -247,18 +280,25 @@ class Dialogue:
             field == "target" and not re.fullmatch("是|是的|对|对的|就是它", text)
         ):
             selected, change = select_target(pairs, text)
+            q = question["quantity"]
+            if change:
+                # Selecting a row is not consent to replay an earlier operation
+                # when the same turn also changed, negated or qualified it.
+                instruction, q = change, amount_clause(change)
             if len(selected) != 1:
                 return ask_for(
                     "target",
                     selected or pairs,
-                    question["quantity"],
+                    q,
                     instruction,
                     route=route,
                 )
-            if update := quantity(change):
-                instruction, q = change, update
-            else:
-                q = question["quantity"]
+            if change and not q:
+                if not route or re.search("不|没|别|取消|作废", change):
+                    return ask_for("amount", selected, route=route)
+                route.bind(selected[0][1])
+                route.instruction, route.answering = change, "target"
+                return Continuation(target=selected[0][1])
             pairs, field = selected, "target"
         return self.apply_answer(pairs, field, instruction, q)
 
@@ -294,6 +334,8 @@ class Dialogue:
     def receipt_reply(self):
         route, text = self.route, self.text
         workspace = self.workspace
+        if workspace.get("photoDraft"):
+            return None
         refs = workspace.get("targets") or ([] if workspace.get("edit") else self.prior)
         if not refs:
             return None
@@ -336,9 +378,9 @@ class Dialogue:
             route.bind(row)
         return Continuation(target=row)
 
-    def edit_draft(self, text, q):
+    def edit_draft(self, text):
         return Continuation(
-            path="draft", result=resize_draft(self.workspace.get("draft"), text, q)
+            path="draft", result=resize_draft(self.workspace.get("draft"), text)
         )
 
     def targets(self, generic, q):
@@ -369,7 +411,7 @@ class Dialogue:
                 d.name == r["name"] for d in req.draft for _, r in pairs
             ):
                 return ask_for("scope", pairs, q, text, route=route)
-            return self.edit_draft(text, q)
+            return self.edit_draft(text)
         if not pairs:
             return None
         return self.select_portion(pairs, generic, q)

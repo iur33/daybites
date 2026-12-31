@@ -83,9 +83,14 @@ def project(ctx, req, execution, meta, *, explicit=None):
     parts = []
     visible = {}
     total = len(ctx.saved)
+    # A photo draft has its own sequence of corrections. A user-selected
+    # reference or an aside may still look outside it. No old image bytes here.
+    isolated = focused.workspace.get("photoDraft") and not execution.aside
     for i, t in enumerate(ctx.saved):
         identifier = t.id or f"missing/{i}"
         group, info, expires = meta.get(identifier, (None, {}, None))
+        if isolated and group != focused.id and identifier != explicit:
+            continue
         line = history([t], [], req.windowDay)
         if not line:
             continue
@@ -178,9 +183,7 @@ def indexed(db, owner, day, turns, meta, *, task_id, text, explicit, observation
         if task in confirmed:
             data["随后入账回执"] = confirmed[task]
         groups[key] = data
-    key = explicit or (
-        connected[-1] if connected else next(iter(groups)) if len(groups) == 1 else None
-    )
+    key = explicit or (connected[-1] if connected else None)
     if key in groups:
         roles = groups[key]["照片角色"]
         before = roles.copy()

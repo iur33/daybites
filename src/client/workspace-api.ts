@@ -1,5 +1,6 @@
 import type { Account, JournalApi } from "@/lib/contracts";
 import type { LedgerView } from "@/lib/journal";
+import { LedgerError } from "@/lib/errors";
 
 // One instance per open workspace. Never persist a signed-in account across reloads.
 export function workspaceApi(source: JournalApi): JournalApi {
@@ -45,7 +46,14 @@ export function workspaceApi(source: JournalApi): JournalApi {
     read(day, fresh) {
       const hit = views.get(day);
       if (!fresh && hit && hit.until > Date.now()) return hit.value;
-      const value = source.read(day).catch((e) => {
+      // Retry a dropped GET once, and only while this workspace still owns it.
+      // A logout, write or newer read revokes the pending retry.
+      const value: Promise<LedgerView> = source.read(day).catch(async (e) => {
+        if (!(e instanceof LedgerError) || ![0, 500, 502, 503, 504].includes(e.status)) throw e;
+        await new Promise(resolve => setTimeout(resolve, 250));
+        if (views.get(day)?.value !== value) throw e;
+        return source.read(day);
+      }).catch((e) => {
         if (views.get(day)?.value === value) views.delete(day);
         throw e;
       });

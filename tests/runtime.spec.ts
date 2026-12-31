@@ -26,12 +26,14 @@ async function fits(page:Page){
 }
 async function photo(page:Page){
   const file=await page.screenshot({type:"jpeg",clip:{x:4,y:4,width:50,height:50}});
+  await by(page,"先裁剪").click();
   await page.getByLabel("选择图片").setInputFiles({name:"fixture.jpg",buffer:file,mimeType:"image/jpeg"});
   await expect(page.getByLabel("移除照片")).toBeVisible();
+  await input(page).fill("刚刚这一份的餐后剩余");
   await by(page,"发送").click();
 }
 
-test("模型草稿刷新后恢复，餐后图自动形成预览，文字确认只写一次",async({page})=>{
+test("模型草稿刷新后恢复，明确说明餐后剩余才生成改账预览，文字确认只写一次",async({page})=>{
   const posted:string[]=[];
   page.on("request",req=>{if(req.method()==="POST")posted.push(new URL(req.url()).pathname)});
   await start(page,0);
@@ -319,6 +321,7 @@ test("首页一键反馈全部对话，重试保留原编号，原图和未发�
 
 test("裁剪在本地完成，取消保留原图，发送只包含裁后图片", async({page})=>{
   await start(page,10,320);
+  await by(page,"先裁剪").click();
   const file=await page.screenshot({type:"jpeg",clip:{x:0,y:0,width:200,height:100}});
   await page.getByLabel("选择图片").setInputFiles({name:"crop.jpg",buffer:file,mimeType:"image/jpeg"});
   const thumb=page.getByAltText("待发送");
@@ -372,7 +375,7 @@ test("合餐只改占比，刷新后分数仍按同一整单计算",async({page}
 
 test("同名菜吃了一半先选餐次，再预览",async({page})=>{
   test.skip(!process.env.DAYBITES_TEST_POLICY?.includes("continuity"));
-  await start(page,12);
+  await start(page,12,320);
   for(const meal of ["午餐","晚餐"]){
     await send(page,"今天"+meal+"双椒鸡捞面");
     await expect(approve(page)).toBeEnabled();
@@ -381,7 +384,14 @@ test("同名菜吃了一半先选餐次，再预览",async({page})=>{
   }
   await send(page,"双椒鸡捞面只吃了一半");
   await expect(page.locator(".stream")).toContainText("要调整哪一份");
-  await send(page,"午餐");
+  if (routed) {
+    await page.reload();
+    const choices = page.getByRole("group", {name:"选择修改对象"});
+    await expect(choices.getByRole("button")).toHaveCount(2);
+    expect(await choices.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await choices.getByRole("button",{name:/午餐.*400 g/}).click();
+    await expect(choices).toHaveCount(0);
+  } else await send(page,"午餐");
   await expect(page.getByLabel("修改预览")).toContainText("200 g");
   expect((await foods(page)).map((f:{amount:number})=>f.amount)).toEqual([400,400]);
 });
@@ -466,7 +476,7 @@ test("同名草稿与已入账先选范围，刷新后保留原克数要求",asy
   await page.reload();
   await expect(ticket(page)).toContainText("双椒鸡捞面");
   await expect(approve(page)).toBeDisabled();
-  await send(page,"改草稿");
+  await by(page,"当前草稿").click();
   await expect(approve(page)).toBeEnabled();
   await expect(ticket(page).locator("input").first()).toHaveValue("280");
   expect((await foods(page))[0].amount).toBe(400);

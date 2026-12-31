@@ -671,6 +671,16 @@ test("管理员自建模型配置、跨服务商换密钥防护、隐私提示�
     await button(page, "隐私协议").click();
     await expect(page.getByRole("dialog", {name:"隐私协议"})).toContainText("本站当前使用 OpenAI");
     await button(page, "关闭").click();
+    const uploads: string[] = [];
+    await page.route(/\/api\/(lab|v2\/turns)$/, route => {
+      uploads.push(route.request().method());
+      return route.abort();
+    });
+    await page.getByRole("navigation").getByText("主页",{exact:true}).click();
+    await button(page,"先裁剪").click();
+    await page.getByLabel("选择图片").setInputFiles("public/guides/meal-example.png");
+    await expect(button(page,"识别照片")).toBeVisible();
+    await page.getByRole("navigation").getByText("我的",{exact:true}).click();
     await configure.click();
     await expect(key).toHaveValue("");
     await expect(model).toHaveValue("test-model-1");
@@ -679,6 +689,31 @@ test("管理员自建模型配置、跨服务商换密钥防护、隐私提示�
     await button(page, "清除配置并关闭识别").click();
     await expect(configure).toContainText("暂未启用智能识别");
     expect((await (await page.request.get(url)).json()).source).toBe("none");
+    await page.getByRole("navigation").getByText("主页",{exact:true}).click();
+    await expect(button(page, "添加图片")).toBeDisabled();
+    await expect(button(page, "移除照片")).toHaveCount(0);
+    await page.getByLabel("记餐输入框").evaluate(el => {
+      const data = new DataTransfer();
+      data.items.add(new File(["unused"], "meal.png", {type:"image/png"}));
+      const event = new Event("paste",{bubbles:true,cancelable:true});
+      Object.defineProperty(event,"clipboardData",{value:data});
+      el.dispatchEvent(event);
+    });
+    await expect(page.locator(".stream").getByRole("alert")).toContainText("尚未启用图片识别");
+    await page.reload();
+    await expect(page.getByLabel("记餐输入框")).toBeEnabled();
+    await expect(button(page, "添加图片")).toBeDisabled();
+    await expect(page.locator("#photo-notice")).toHaveCount(0);
+    await page.locator(".bite").evaluate(el => {
+      const data = new DataTransfer();
+      data.items.add(new File(["unused"], "meal.png", {type:"image/png"}));
+      const event = new Event("drop",{bubbles:true,cancelable:true});
+      Object.defineProperty(event,"dataTransfer",{value:data});
+      el.dispatchEvent(event);
+    });
+    await expect(page.locator(".stream").getByRole("alert")).toContainText("尚未启用图片识别");
+    await expect(button(page, "查热量 · 手动记")).toBeEnabled();
+    expect(uploads).toEqual([]);
   } finally {
     await page.request.delete(url, { headers: { origin: new URL(page.url()).origin } });
   }

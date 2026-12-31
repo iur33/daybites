@@ -7,7 +7,10 @@ import { TaskError, type DraftSpec, type TaskDisplay } from "@/client/task-api";
 import { Feedback } from "./AccountOptions";
 import { ConversationFeedback } from "./ConversationFeedback";
 import { Sheet } from "@/components/ui";
-import { Composer, type Photo } from "./Composer";
+import { Composer } from "./Composer";
+import { usePhotoIntake, type Photo } from "./usePhotoIntake";
+import { PhotoPlacement } from "./PhotoPlacement";
+import { EditChoices } from "./EditChoices";
 import { receiptMove, dayCommand, dayIntent, dayShortcuts, mealName, type DayChange, type Transfer } from "@/lib/day-chat";
 import { ChatPhotos } from "./ChatPhotos";
 import { DuplicateReview } from "./DuplicateReview";
@@ -31,7 +34,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, X, Search, LoaderCircle } from "lucide-react";
 import { providerLabel, voiceLabels, type SiteServices } from "@/lib/site-model";
 import type { JournalApi } from "@/lib/contracts";
-import { compressImage } from "@/client/photos";
 import {
 
   offsetDay,
@@ -59,7 +61,7 @@ import { useLocalDay } from "@/client/use-local-day";
 import "./lab.css";
 import "./editable-draft.css";
 
-import { feedbackDraft, missingPhotoFood, reviewPhoto, photoRetry, replyText, contextLimit, editDraft, snapshot, mergeTurns, type Turn } from "@/lib/chat-window";
+import { feedbackDraft, missingPhotoFood, selectedPhotoTurn, replyText, contextLimit, editDraft, snapshot, mergeTurns, type Turn } from "@/lib/chat-window";
 
 export default function Chat({
   api,
@@ -74,7 +76,6 @@ export default function Chat({
   active: boolean;
   hosted: boolean;
 }) {
-  const { modelProvider: provider } = services;
   const voice = voiceLabels(services);
   const today = useLocalDay();
   const [review, setReview] = useState<{ warning: DuplicateWarning; command: string; day: string }>();
@@ -91,6 +92,8 @@ export default function Chat({
   const dock = useRef<HTMLFieldSetElement>(null);
   const [view, setView] = useState<LedgerView>(),
     [prior, setPrior] = useState<LedgerView>();
+  const [ledgerRetry, retryLedger] = useState(0);
+  const [ledgerFailed, setLedgerFailed] = useState(false);
   const [meal, setMeal] = useState<Meal>("lunch");
   const {history,setTurns,loaded,retry:reconnect,connectionError}=useConversation({hosted,active,day:today,
     async load({letter,resume,runtime}){
@@ -102,25 +105,42 @@ export default function Chat({
   });
   const [letter, setLetter] = useState<LetterData>();
   const turns = history.filter(t => t.day === today);
-  const linkedPhoto = turns.find(t => t.id && t.id === selectedPhoto && t.photoCount);
   const [folded, setFolded] = useState(false);
   const [draftWindow, setDraftWindow] = useState(today);
-  const [pending, setDraft] = useState<Food[]>([]),
-    [text, setText] = useState(""),
-    [photos, setPhotos] = useState<Photo[]>([]);
+  const [pending, setDraft] = useState<Food[]>([]), [text, setText] = useState("");
+  const [task, setBusy] = useState(""), [error, setError] = useState("");
+  const [voicing,setVoicing]=useState(false);
+  // The lab entry point has no account prop. Fall back to the ledger's
+  // declared capability only when the session did not specify a provider.
+  const provider = services.modelProvider !== undefined
+    ? services.modelProvider
+    : view?.analysisEnabled ? view.analysisProvider : null;
+  const photoEnabled = provider !== null;
+  const linkedPhoto = photoEnabled ? selectedPhotoTurn(turns, today, selectedPhoto) : undefined;
+  useEffect(() => {
+    if (!photoEnabled) selectPhoto(undefined);
+  }, [photoEnabled]);
+  const intake = usePhotoIntake({
+    day: today, enabled: photoEnabled, error: setError,
+    ready: active && view?.day === today && !!loaded && !task && !voicing && !feedback,
+    selected: () => { selectPhoto(undefined); setOpenDay(""); editor.current?.blur(); },
+    recognize: () => {
+      if (feedbackDraft(text.trim()) !== undefined || editingRow || review) return;
+      void send("", false, undefined, true);
+    },
+  });
+  const { photos, add, clear: clearPhotos, compressing } = intake;
+  const [localPhoto, setLocalPhoto] = useState(false);
+  const [parked, setParked] = useState<Snapshot[]>([]);
   const draft = draftWindow === today ? pending : [];
   const [offers,setOffers]=useState<Product[]>([]);
   const [measure,setMeasure]=useState<Measure>();
   const priorMeasure=view?.measures?.find(m=>normalized(m.name)===normalized(measure?.name??""));
   const suggestion = !photos.length ? offers[0] ?? (!draft.length ? view?.suggestions?.[0] : undefined) : undefined;
   const rules=[...(view?.measures??[]).map(m=>m.name+"每"+m.scoops+"勺是"+m.grams+"克"),...(view?.habits??[]).filter(h=>!view?.measures?.some(m=>h.startsWith(m.name+"每")))];
-  const [compressing, setCompressing] = useState(false);
-  const [task, setBusy] = useState(""),
-    [error, setError] = useState("");
-  const [voicing,setVoicing]=useState(false);
   const busy = compressing ? "正在压缩照片，可继续输入" : task;
   const [habitOffer,setHabitOffer]=useState<string>();
-  useEffect(()=>{setOffers([]);setMeasure(undefined);declined.current.clear()},[today]);
+  useEffect(()=>{setOffers([]);setMeasure(undefined);declined.current.clear();setParked([]);setLocalPhoto(false)},[today]);
   const scoop=useRef<ScoopContext|undefined>(undefined);
   const [choices,setChoices]=useState<Map<string,string>>(new Map());
   const candidates=draft.length ? dishCandidates(view?.dishes??[],draft,view?.products??[]) : [];
@@ -213,6 +233,7 @@ export default function Chat({
     if (!active) return;
     let stale = false;
     setHabitOffer(undefined);
+    setLedgerFailed(false);
     const day = today;
     if (!draft.length) setMeal(inferMeal("", [], new Date().getHours()));
     api
@@ -220,7 +241,7 @@ export default function Chat({
       .then((v) => {
         if (!stale) setView(v);
       })
-      .catch(() => setError("账本连接失败，请刷新。"));
+      .catch(() => { if (!stale) setLedgerFailed(true); });
     api
       .read(offsetDay(day, -1))
       .then((v) => {
@@ -230,7 +251,7 @@ export default function Chat({
     return () => {
       stale = true;
     };
-  }, [active, today]);
+  }, [active, today, ledgerRetry]);
   useEffect(() => {
     list.current?.scrollTo({ top: list.current.scrollHeight });
   }, [history, busy, error, draft.length, suggestion?.id, folded, tasks.selected?.version]);
@@ -269,7 +290,7 @@ export default function Chat({
     if (initial || !items.length) timeline.begin(origin);
     else if (!replay) timeline.remember();
     if (!items.length || initial) setChoices(new Map());
-    if (!items.length) {sample.current = undefined;scoop.current=undefined;}
+    if (!items.length) {sample.current = undefined;scoop.current=undefined;setLocalPhoto(false);}
     else if (!initial && sample.current) sample.current.corrected = true;
     setReview(undefined);
     id.current = requestId();
@@ -343,32 +364,6 @@ export default function Chat({
     if (raw) {
       setText("");
       append(raw,"已选 "+day+"，请核对草稿后确认记入。");
-    }
-  }
-  function clearPhotos() {
-    photos.forEach((p) => URL.revokeObjectURL(p.url));
-    setPhotos([]);
-  }
-  async function add(files: File[]) {
-    if (busy || !files.length) return;
-    setCompressing(true);
-    setElapsed(0);
-    setError("");
-    try {
-      if (files.length + photos.length > 3)
-        throw Error("一次最多选 3 张照片。");
-      // Decode one large photo at a time so typing stays responsive on phones.
-      const ready: File[] = [];
-      for (const file of files) ready.push(await compressImage(file));
-      selectPhoto(undefined);
-      setPhotos([
-        ...photos,
-        ...ready.map((file) => ({ file, url: URL.createObjectURL(file) })),
-      ]);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setCompressing(false);
     }
   }
   async function answerMeasure(accept:boolean){
@@ -448,6 +443,9 @@ export default function Chat({
     const raw=text.trim();
     if(busy && stop.current && raw){
       if(queued.current.join("，").length+raw.length>=800){setError("本轮补充太长，请稍后继续。");return;}
+      // Match a normal send. If the user starts typing again the editor
+      // regains focus, otherwise the finished draft opens in full.
+      editor.current?.blur();
       queuedDay.current=today;
       queued.current.push(raw);setQueuedCount(queued.current.length);setText("");return;
     }
@@ -464,8 +462,11 @@ export default function Chat({
     }
     void send(extra.join("，"),false,extra);
   },[busy,queuedCount,active]);
-  async function send(raw: string, shortcut = false, extras?:string[]) {
+  async function send(raw: string, shortcut = false, extras?:string[], automatic = false) {
     if (voicing || !view || !loaded || busy || (!raw && !photos.length)) return;
+    if (photos.length && !photoEnabled) return;
+    if (photos.length) intake.pause();
+    const photoDraft = !!photos.length && !raw;
     const plan = planTurn(raw, tasks, draft, view.entries);
     const { routed, contextual, consult, summaryRequest, copyRequest } = plan;
     if(routed)routeEvent("input");
@@ -496,7 +497,7 @@ export default function Chat({
       return;
     }
     setOpenDay("");
-    if(!extras) {editor.current?.blur();setFocused(false);}
+    if(!extras && !automatic) {editor.current?.blur();setFocused(false);}
     if (!photos.length && /^(?:撤销|撤回|回退)(?:上一步|上一笔|刚才的记录)?[。！!]*$/.test(raw)) {
       setText("");
       setError("");
@@ -543,18 +544,14 @@ export default function Chat({
       setError("日期已切换，请稍后重新发送。");
       return;
     }
-    const retry = hosted && !photos.length && !draft.length && !consult && !edit && !copyRequest
-      ? photoRetry(turns, current, raw) : undefined;
-    const lookup = hosted && !photos.length && !shortcut
-      ? linkedPhoto?.id ?? retry?.id ?? reviewPhoto(turns, current, raw) : undefined;
+    const lookup = hosted && !photos.length && !shortcut ? linkedPhoto?.id : undefined;
     // This hint only preserves a fraction during date parsing. The server
     // checks the preceding turn's private bill data independently.
     const shareReply = !photos.length && !draft.length && turns.at(-1)?.answer.includes("按计入菜品合计约")
       && /^(?:那|再|还是|这次|我|就|只|按|改成|换成|改为|算作|吃了|算我|占|整单|总量|的|比例|大约|约)*\d+\/\d+(?:[~〜至到-]\d+\/\d+)?(?:呢|吧|算|来算|重算|估算|算一下|左右|再算一次)*$/u.test(raw.normalize("NFKC").replace(/[\s,。!?]/g,""));
-    let parsed, priorMeal;
+    let parsed;
     let multipleDays = false;
     try {
-      if (retry && retry.id === lookup) priorMeal = mealDate(retry.caption, current);
       parsed = shareReply || copyRequest || summaryRequest || (consult && /明天|后天|明早|明晚|下周/.test(raw))
         ? { day: undefined, text: raw } : mealDate(raw, current);
     }
@@ -643,16 +640,16 @@ export default function Chat({
     const input = parsed.text.replace(/^(?:改成|改为|记到|记入|算作|这是|这顿是|是)(?=早饭|早餐|午餐|午饭|晚餐|晚饭|夜宵|加餐|早上|晚上|上午|下午|中午|凌晨|\d{1,2}(?:点|时|:))/, "");
     const hour = now.getHours();
     const correction = !photos.length && draft.length ? draftMealCorrection(input) : undefined;
-    const timing = correction ?? statedMeal(raw) ?? statedMeal(input) ?? (priorMeal ? statedMeal(priorMeal.text) : undefined);
+    const timing = correction ?? statedMeal(raw) ?? statedMeal(input);
     const timeOnly = /^(?:上午|下午|晚上|凌晨|早上|中午|(?:上午|下午|晚上|凌晨|早上|中午)?(?:[01]?\d|2[0-3])(?:点|时|:\d\d))$/.test(input);
-    const multi = mentionsMeals(raw) || draft.some(f => f.mealHint);
-    const newMeal = !consult && draft.length > 0 && (
+    const multi = mentionsMeals(raw) || (!photoDraft && draft.some(f => f.mealHint));
+    const newMeal = photoDraft || (!consult && draft.length > 0 && (
       /^(?:另记|新的一餐|下一顿吃了|重新记一餐|换一餐)/.test(input) ||
       (!followUp && !multi && timing && timing !== meal && /^(?:早饭|早餐|午餐|午饭|晚餐|晚饭|加餐|夜宵)[ ,:]*[^ ,:。!]/.test(input)
         && !/改成|改为|其实是|这顿是|记到|换成/.test(raw))
-    );
+    ));
     const base = newMeal ? [] : draft;
-    const chosenDay = draftDate(current,hour,parsed.day ?? priorMeal?.day,base.length ? draftDay : undefined);
+    const chosenDay = draftDate(current,hour,parsed.day,base.length ? draftDay : undefined);
     const day = chosenDay || current;
     const selected = timing ?? (base.length && !timeOnly ? meal : inferMeal(input, [], hour));
     if (!pendingOrder && !photos.length && !draft.length && parsed.day && !input) {
@@ -734,12 +731,12 @@ export default function Chat({
         processing=true;
         setQuestion(undefined);
         setInFlight(ask||"照片");
-        if(!extras&&!shortcut)setText("");
+        if(!extras&&!shortcut&&!automatic)setText("");
         setBusy(photos.length || lookup ? "正在看图" : consult ? "正在分析饮食" : "正在估算");
         const form = new FormData();
         form.set("text", completePhoto
           ? "补齐上一张照片解析中遗漏的同餐食物，按可食量目测估算，保留已有草稿，不重复添加已入账项。"
-          : retry && retry.id === lookup ? retry.text : raw);
+          : raw);
         if (lookup) form.set("retryPhotoTurn", lookup);
         if (planMeal) form.set("planMeal","1");
         form.set("perItemMeals", "1");
@@ -749,7 +746,7 @@ export default function Chat({
         form.set("draft", JSON.stringify(base));
         form.set("interactive","1");
         form.set("localTime",now.toTimeString().slice(0,5));
-        if(edit) form.set("pendingEdit",edit.reply);
+        if(edit && !newMeal) form.set("pendingEdit",edit.reply);
         form.set("windowDay", current);
         if (base.length && draftDay) {
           form.set("draftDay", draftDay);
@@ -758,7 +755,7 @@ export default function Chat({
         if (newMeal) form.set("newMeal", "1");
         if (multipleDays) form.set("multipleDays", "1");
         // Include unsynced exchanges too, including the previous response during a slow write.
-        if(!tasks.managing||!tasks.features.some(f=>f==="continuity"||f==="evidence")){
+        if(!newMeal && (!tasks.managing||!tasks.features.some(f=>f==="continuity"||f==="evidence"))){
           const recent=turns.slice(-120);
           while(JSON.stringify(recent).length>contextLimit) recent.shift();
           form.set("recent",JSON.stringify(recent));
@@ -827,7 +824,11 @@ export default function Chat({
       if (result.foods.length > 20) throw Error("请分两次添加");
       let next: Food[] | undefined;
       if(clear || result.foods.length) {setPendingEdit(undefined);setTransfer(undefined);}
-      if (clear) change([]);
+      if (photoDraft && !tasks.managing) {
+        if (draftSpec) setParked(items => [visibleDraft(draftSpec), ...items]);
+        setLocalPhoto(true);
+      }
+      if (clear || (photoDraft && !result.foods.length)) change([]);
       else if (result.foods.length) {
         const chosenMeal = serverDisplay?.meal ?? timing ??
             (base.length || /昨天/.test(input)
@@ -877,7 +878,7 @@ export default function Chat({
     } catch (e) {
       const extra=queued.current.splice(0);
       setQueuedCount(0);
-      if(processing||extras)setText(t=>[raw,...extra,t].filter(Boolean).join("，"));
+      if((processing||extras) && (raw || extra.length))setText(t=>[raw,...extra,t].filter(Boolean).join("，"));
       setError(stop.current?.signal.aborted
         ? "已停止，输入已保留。"
         : recognitionError(e) + "。输入已保留，尚未入账。");
@@ -1244,13 +1245,24 @@ export default function Chat({
                 <summary>{t.photoCount ? "查看照片解析" : "查看原图复查结果"}</summary>
                 <span>{t.photoText}</span>
               </details>}
-              {!!t.photoCount && t.id && hosted && !localImages.current.has(t.id) &&
+              {!!t.photoCount && t.id && hosted && photoEnabled && !localImages.current.has(t.id) &&
                 <button className="link photo-reference" type="button" disabled={!!busy || !!photos.length}
                   onClick={() => { selectPhoto(t.id); editor.current?.focus(); }}>引用原图追问</button>}
             </div>
           </article>
         ))}
         {letter && <Letter key={letter.id} data={letter} historySize={turns.length} />}
+        {!tasks.managing && parked.length > 0 && <details className="waiting-tasks">
+          <summary>本页另有 {parked.length} 份草稿</summary>
+          {parked.map((d, i) => <button type="button" key={i} className="secondary compact" disabled={!!busy}
+            onClick={() => {
+              const rest = parked.filter(p => p !== d);
+              setParked(draftSpec ? [visibleDraft(draftSpec), ...rest] : rest);
+              sample.current = undefined;
+              timeline.begin(d);
+              replayDraft(d);
+            }}>{d.foods.map(f => f.name).join("、")}</button>)}
+        </details>}
         <ProposalCard display={tasks.activeEdit} pending={tasks.others} ready={tasks.ready} busy={!!busy||!!queuedCount||tasks.syncing}
           onConfirm={()=>void commitTask()} onCancel={()=>void discardTask()} onResume={tasks.resume}
           interrupted={tasks.selected?.status==="interrupted" || tasks.selected?.status==="conflict"}/>
@@ -1294,6 +1306,8 @@ export default function Chat({
         )}
         {!!draft.length && question && !busy && !queuedCount && !text && !photos.length && <section className="clarify"><b>{question.title}</b><div className="quick-actions">
           {question.options.map(q=><button key={q} onClick={()=>void send("补充这餐："+q)}>{q}</button>)}</div></section>}
+        {!busy && !queuedCount && !text && !photos.length && !voicing && !linkedPhoto &&
+          <EditChoices task={tasks.selected} choose={answer => void send(answer)} />}
         {inFlight&&<small className="sending">{queuedCount>0?"已收到 "+queuedCount+" 条补充 · ":""}{inFlight}</small>}
         {busy && (
           <p className="progress">
@@ -1305,6 +1319,9 @@ export default function Chat({
           </p>
         )}
         {connectionError && <p role="alert">当天对话还没同步，请先核对待办。 <button type="button" className="reconnect" onClick={reconnect}>重新连接</button></p>}
+        {ledgerFailed && <p role="alert">账本连接失败。
+          <button type="button" className="reconnect" onClick={() => retryLedger(n => n + 1)}>重新加载账本</button>
+        </p>}
         {error && <p role="alert">{error}</p>}
         {tasks.failure && draftSpec && !busy && <aside className="library-question" role="alert">
           <p>{tasks.failure.message} 本页修改已保留，尚未记入。</p>
@@ -1315,10 +1332,21 @@ export default function Chat({
         </aside>}
       </div>
       <fieldset
-        disabled={(!!task && !inFlight) || !view || !loaded}
+        disabled={(!!task && !inFlight) || view?.day !== today || !loaded}
         ref={dock}
         className={expanded ? "dock expanded" : "dock"}
       >
+        {draftSpec && !focused && !folded && !photos.length &&
+          (tasks.selected?.result.display?.photoDraft || localPhoto) &&
+          <PhotoPlacement key={tasks.selected?.taskId ?? "local"} pending={tasks.others}
+            entries={[...recorded(view), ...recorded(prior)]} count={draft.length}
+            duplicate={!!duplicates.length || !!tasks.selected?.result.display?.photoSeen}
+            busy={!!busy || tasks.syncing || !!queuedCount}
+            merge={tasks.merge} assign={(day, target) => {
+              setDraftDay(day);
+              setMeal(target);
+              change(draft.map(f => f.mealHint ? { ...f, mealHint: target } : f));
+            }} />}
         {draftSpec && <DraftEditor draft={draftSpec} today={today} duplicates={duplicates} candidates={candidates}
           busy={!!busy || !!queuedCount} ready={!tasks.managing || tasks.ready} folded={folded || focused}
           toggle={() => { editor.current?.blur(); setFolded(!(folded || focused)); }}
@@ -1340,13 +1368,24 @@ export default function Chat({
           </div>}
         {linkedPhoto && !photos.length && <button type="button" className="photo-linked" onClick={() => selectPhoto(undefined)}
           aria-label="取消引用原图">复查 · {linkedPhoto.ask.slice(0, 26)} <X size={14} /></button>}
+        {photoEnabled && !voicing && <div id="photo-notice" className="photo-notice">
+          {photos.length ? <>
+            <span role="status">{inFlight ? "正在识别照片，草稿待确认" :
+              intake.paused ? "自动上传已暂停 · 可裁剪" : "即将上传识别 · 文字暂不发送"}</span>
+            {!busy && (intake.paused ?
+              <button type="button" onClick={() => void send("", false, undefined, true)}>识别照片</button> :
+              <button type="button" onClick={intake.pause}>暂停上传</button>)}
+          </> : <>
+            <span>{intake.cropFirst ? "选图后先在本机预览" : "选图自动上传识别 · 确认后入账"}</span>
+            <button type="button" aria-pressed={intake.cropFirst} disabled={!!busy}
+              onClick={() => intake.setCropFirst(!intake.cropFirst)}>
+              {intake.cropFirst ? "恢复自动识别" : "先裁剪"}
+            </button>
+          </>}
+        </div>}
         <Composer day={today} editor={editor} photos={photos} add={add}
-          onCrop={(photo,file)=>{
-            const next={file,url:URL.createObjectURL(file)};
-            setPhotos(all=>all.map(p=>p===photo?next:p));
-            URL.revokeObjectURL(photo.url);
-          }}
-          onRemove={photo=>{URL.revokeObjectURL(photo.url);setPhotos(all=>all.filter(p=>p!==photo))}}
+          onCrop={intake.replace} onRemove={photo=>intake.replace(photo)}
+          pausePhotos={intake.pause} photoEnabled={photoEnabled}
           text={text} setText={setText} submitText={submitText} setError={setError}
           voicing={voicing} setVoicing={setVoicing} voiceEnabled={active && !!view && !queuedCount && voice.length > 0}
           voiceHint={voice.length ? undefined : "本站未启用语音输入，请使用文字或照片"}
@@ -1355,7 +1394,7 @@ export default function Chat({
           hasDraft={!!draft.length} editing={!!edit||!!tasks.activeEdit} hasRecords={!!recorded(view).length}/>
         <small>
           {voicing ? "最长 60 秒 · 由 " + voice.join(" 或 ") + " 转写"
-            : photos.length && hosted ? "照片随当天对话保留 24 小时，发送后可点开查看"
+            : photos.length && hosted ? "照片随当天对话保留 24 小时"
             : provider === null ? "本站暂未启用模型识别"
             : `图文与相关记录由 ${providerLabel(provider)} 分析`}
         </small>

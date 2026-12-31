@@ -6,62 +6,82 @@ from typing import TypedDict
 from ..context import MEALS
 from ..domain.journal import recorded
 from ..tools import records
-from .continuity import Continuation, clarify, reference
+from .continuity import Continuation, clarify, option_label, reference
 from .legacy_followup import keep
 from .routing import Missing
 from .utterance import (
     GRAMS,
     REPLACE,
     Quantity,
+    compact,
     matched,
     meal_text,
     quantity,
     source_meals,
 )
 
+POSITION = re.compile(
+    r"(?:就|选|是|要|用|改)?(?:第)?"
+    r"([1-9]\d?(?!\d)|[一二三四五六七八九]|前面?|后面?|最末|最后)"
+    r"的?(?:那|这)?一?(?:项|个|条|份|笔|道|碗|杯|盘)?"
+)
+LABEL_SUFFIX = re.compile(r"的?(?:[那这]?一?[份碗盘条笔个道杯]的?)?")
+RESUME = re.compile(r"(?:按|照)(?:之前|原先|刚才|上次|原来)(?:说的|的要求|的)?")
+SCOPE_ONLY = re.compile(
+    r"(?:是|选|要|改)?(?:前者|后者|草稿|已记(?:录)?|已?入账|账本|记录)"
+    r"(?:里|中)?的?(?:那|这)?一?(?:份|笔|条|个|项)?[?]?"
+)
+
 
 def select_target(pairs, text):
-    """Separate an old weight used as an identifier from a new requested amount."""
-    label, _, change = text.partition(",")
-    weight = GRAMS.match(label)
-    if weight and re.fullmatch(
-        r"(?:的)?(?:[那这]?一?[份碗盘条笔个道杯]的?)?", label[weight.end() :]
-    ):
+    """Consume only the selector. Any remainder is a separate instruction."""
+    text = meal_text(text).rstrip("?")
+    if weight := GRAMS.match(text):
+        end = LABEL_SUFFIX.match(text, weight.end()).end()
         selected = [
             pair
             for pair in pairs
             if pair[1]["unit"] == "g" and pair[1]["amount"] == float(weight[1])
         ]
-        return selected, change
-    return choose(pairs, label), change or label
-
-
-def choose(pairs, text):
-    """Never silently default an invalid selection to the first matching item."""
-    text = meal_text(text)
-    if re.fullmatch(
-        r"(?:就|选|是|要|用|改)?(?:后面|后|最末|最后)(?:的|那|一|一个|那一)*(?:项|个|条|份|笔|道)?",
-        text,
+    elif (position := POSITION.match(text)) and (
+        position.end() == len(text)
+        or text[position.end()] == ","
+        or position[0][-1] in "项个条份笔道碗杯盘"
     ):
-        return pairs[-1:]
-    index = re.fullmatch(
-        r"(?:就|选|是|要|用|改)?(?:第)?([1-9]\d?|[一二三四五六七八九]|前面|前)(?:的|那|一)*(?:项|个|条|份|笔|道)?",
-        text,
-    )
-    if index:
-        token = index[1]
-        i = (
-            int(token)
-            if token.isdigit()
-            else (
-                1 if token.startswith("前") else "一二三四五六七八九".index(token) + 1
+        token, end = position[1], position.end()
+        if token.startswith(("后", "最")):
+            selected = pairs[-1:]
+        else:
+            i = (
+                int(token)
+                if token.isdigit()
+                else (
+                    1
+                    if token.startswith("前")
+                    else "一二三四五六七八九".index(token) + 1
+                )
             )
+            selected = pairs[i - 1 : i]
+    else:
+        label = text.partition(",")[0]
+        named = matched([row for _, row in pairs], label)
+        selected = (
+            [p for p in pairs if p[1] in named]
+            if named
+            else [p for p in pairs if MEALS[p[1]["meal"]] in label]
         )
-        return pairs[i - 1 : i]
-    named = matched([row for _, row in pairs], text)
-    if named:
-        return [p for p in pairs if p[1] in named]
-    return [p for p in pairs if MEALS[p[1]["meal"]] in text]
+        # A food name in a sentence does not make the whole sentence a choice.
+        if len(selected) != 1:
+            return selected, text
+        row = selected[0][1]
+        name, meal = compact(row["name"]), MEALS[row["meal"]]
+        choices = (meal + "的" + name, meal + name, name, meal)
+        prefix = next((s for s in choices if label.startswith(s)), "")
+        if not prefix:
+            return selected, text
+        end = LABEL_SUFFIX.match(text, len(prefix)).end()
+    remainder = text[end:].lstrip(",")
+    return selected, "" if RESUME.fullmatch(remainder) else remainder
 
 
 def ref_for(row, state):
@@ -102,6 +122,14 @@ def question_from(workspace):
     )
 
 
+def offer_choices(result, field, rows):
+    """Publish labels in the same order as the server-owned references."""
+    if field == "scope":
+        result["editChoices"] = "scope"
+    elif field == "target" and 1 < len(rows) <= 12:
+        result["editChoices"] = [option_label(row) for row in rows]
+
+
 def ask_for(field: Missing, pairs, q=None, instruction="", *, route):
     if not pairs or len(pairs) > 12:
         return Continuation(result=keep("请说一下要调整的餐次和食物，账本未变。"))
@@ -118,7 +146,10 @@ def ask_for(field: Missing, pairs, q=None, instruction="", *, route):
         waiting = {"chooseTarget": True, "targets": refs, "quantity": instruction}
     else:
         waiting = {"amountChoice": {"refs": refs, "grams": q["value"] if q else None}}
-    return Continuation(path="clarify").ask(question_prompt(field, pairs), **waiting)
+    follow = Continuation(path="clarify").ask(question_prompt(field, pairs), **waiting)
+    if route:
+        offer_choices(follow.result, field, [row for _, row in pairs])
+    return follow
 
 
 def question_prompt(field, pairs):
@@ -170,10 +201,11 @@ def remember_question(route, result, state, ctx, execution):
         pairs = [(ref_for(row, state), row) for row in options]
         follow = ask_for("target", pairs, quantity(route.text), route.text, route=route)
         execution.waiting.update(follow.waiting)
-        result["reply"] = follow.result["reply"]
+        result.update(follow.result)
         return
     if missing:
         route.stats["missing"] = missing
+        offer_choices(result, missing, route.candidates)
         execution.waiting["editQuestion"] = Question(
             field=missing,
             refs=[ref_for(row, state) for row in route.candidates[:12]],

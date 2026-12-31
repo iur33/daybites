@@ -39,9 +39,7 @@ from ..infrastructure.conversation import prior_refs
 from ..infrastructure.food_lookup import official
 from ..infrastructure.media_review import MediaReview
 from ..infrastructure.photo_lookup import (
-    PhotoLookup,
     declines_photos,
-    photo_index,
     read_images,
     review_group,
 )
@@ -332,21 +330,6 @@ def photo_context(turns, key):
     return {"原图说明": caption, "随后入账回执": receipt}
 
 
-def legacy_lookup(store, token, db, owner, window, req, ctx):
-    text = req.text
-    turns = list(ctx.saved)
-    seen = {t.id for t in turns}
-    turns.extend(t for t in req.recent if t.id not in seen)
-    groups = photo_index(db, owner, window, turns)
-    if groups:
-        question = text
-        if is_reply(text) and turns and turns[-1].day == req.windowDay:
-            question = f"上一轮回复（仅作参考）{turns[-1].answer[:500]}。本次用户回答「{text}」。"
-        return PhotoLookup(store, token, owner, window, groups, question)
-
-    return None
-
-
 async def official_foods(foods, form):
     for f in foods:
         count = f.pop("officialCount", None)
@@ -385,7 +368,7 @@ class MealRecognition:
     retry: str | None
     retry_images: list[str]
     link: Continuation = field(default_factory=Continuation)
-    lookup: PhotoLookup | None = None
+    lookup: MediaReview | None = None
     bound_replacement: dict | None = None
     expected_row: int | None = None
 
@@ -464,8 +447,7 @@ class MealRecognition:
         )
         if self.retry:
             require(self.retry in groups, "原照片已失效，可补发照片。", 404)
-        if groups:
-            self.lookup = MediaReview(ex, groups, req.text)
+            self.lookup = MediaReview(ex, self.retry, groups[self.retry], req.text)
         return None
 
     def continue_task(self, refs):
@@ -581,7 +563,6 @@ class MealRecognition:
             photo_review=review,
             bill_context=bill_context,
             tool_stats=ex.context_stats if ex else None,
-            photo_lookup=None if review else self.lookup,
             correction_row=self.expected_row,
             linked=self.linked,
             trusted_target=self.link.target,
@@ -718,6 +699,19 @@ def prepare_meal(
     if not photos and not retry and (local := submission.local_answer(state, features)):
         return local
     req = meal_request(submission, state)
+    if routing and photos and not text and not req.draft and not restriction(form):
+        # Older clients may omit the new-meal hint on bare image uploads.
+        req = req.model_copy(update={"newMeal": True})
+    if mode == "meal" and req.photo_draft:
+        # Keep personal food references, never let the ledger or client-echoed
+        # chat pre-classify a new image. Duplicates are checked at proposal time.
+        ctx = ctx.model_copy(update={"saved": [], "entries": []})
+        req = req.model_copy(update={"recent": [], "pendingEdit": None})
+    elif execution and execution.task.workspace.get("photoDraft") and not scoped_media:
+        # Without the evidence index there is no way to prove that an older
+        # receipt belongs to this task. Use the canonical draft instead.
+        ctx = ctx.model_copy(update={"saved": []})
+        req = req.model_copy(update={"recent": []})
     if routing:
         execution.route = Route.start(req, ctx, form, execution)
     meal = MealRecognition(
@@ -731,11 +725,8 @@ def prepare_meal(
         retry_images=raw,
     )
     enabled = review_enabled and not refused
-    if scoped_media:
-        if answer := meal.project_media(db, owner, enabled):
-            return answer
-    elif enabled and mode == "meal" and not req.photos and not raw and not req.newMeal:
-        meal.lookup = legacy_lookup(store, token, db, owner, window, req, ctx)
+    if scoped_media and (answer := meal.project_media(db, owner, enabled)):
+        return answer
     if answer := meal.local_result(db, user, photos):
         return answer
     return meal

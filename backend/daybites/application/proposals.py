@@ -27,6 +27,7 @@ from ..infrastructure.accounts import today
 from ..infrastructure.conversation import exchange, store_exchange
 from ..infrastructure.ledger import day_limit, simulate, validated_food
 from ..infrastructure.rollout import switches
+from .draft_merge import merge_drafts, retire_source
 from .ledger_commands import apply
 
 
@@ -90,6 +91,10 @@ def prepare(user, window, *, draft=None, edit=None, details=None, workspace=None
     if draft:
         cmd = draft_command(user, draft, display, window)
         private["draft"] = visible(display)
+        if (workspace or {}).get("photoDraft") or display.get("photoDraft"):
+            private["photoDraft"] = display["photoDraft"] = True
+            if (workspace or {}).get("photoSeen") or display.get("photoSeen"):
+                private["photoSeen"] = display["photoSeen"] = True
         pin_origin(workspace or {}, private["draft"], private, display)
         if sample := contribution(user, draft.sample):
             private["draft"]["sample"] = sample
@@ -177,7 +182,7 @@ def presented(scope, task_id, display, *, activate):
 def manual(scope, intent):
     actor, rt = scope.actor, scope.rt
     window = valid_day(intent.windowDay)
-    kind = "save" if intent.draft else "edit"
+    kind = "edit" if intent.edit else "save"
     item = Input(
         client_turn_id=uuid(intent.clientTurnId),
         conversation_id=window,
@@ -212,8 +217,10 @@ def manual(scope, intent):
                 "runs", actor.owner, task.turn, run, task=task.id, expires=task.expires
             )
         user = scope.user(tx.conn)
-        draft = intent.draft
-        if draft and task.workspace.get("draft"):
+        draft, workspace = intent.draft, task.workspace
+        if intent.merge:
+            draft, workspace = merge_drafts(scope, tx, task, intent.merge)
+        elif draft and task.workspace.get("draft"):
             previous = task.workspace["draft"].get("sample")
             if previous and previous.get("epoch") == user["epoch"]:
                 # The browser never needs the original sample text after reconnect.
@@ -241,7 +248,7 @@ def manual(scope, intent):
             draft=draft,
             edit=intent.edit,
             details=details,
-            workspace=task.workspace,
+            workspace=workspace,
         )
         if intent.ask is not None:
             reply = ("拟修改 · " if intent.edit else "") + out.display["reply"]
@@ -255,10 +262,13 @@ def manual(scope, intent):
         return view(run.task)
     task = rt.start(actor, run.task)
     out = proposals[0]
+    def publish(tx, final):
+        persist(scope, tx, final, out)
+        if intent.merge:
+            retire_source(scope, tx, final, intent.merge)
+
     try:
-        return rt.finish(
-            actor, task, out, on_result=lambda tx, t: persist(scope, tx, t, out)
-        )
+        return rt.finish(actor, task, out, on_result=publish)
     except Fault as error:
         rt.stop(actor, task, code=error.code)
         raise

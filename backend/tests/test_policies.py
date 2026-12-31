@@ -325,6 +325,11 @@ def test_one_scoped_photo_review(writable, explicit):
     )
     fields = {"retryPhotoTurn": key} if explicit else {}
     t = send(c, "米饭到底有多少，那个不是酸菜是擂椒", **fields)
+    if not explicit:
+        assert not display(t).get("photoText")
+        assert [s for s, *_ in calls] == ["meal"]
+        assert "image_url" not in str(calls) and "review_photo" not in str(calls[0][2])
+        return
     assert display(t)["photoText"] == "米饭估计约250克，配料为擂椒"
     assert [s for s, *_ in calls].count("photoReview") == 1
     for stage, inputs, tools, _ in calls:
@@ -390,7 +395,7 @@ def test_explicit_expired_media_rejected_without_provider(writable, reason):
     assert not calls
 
 
-def test_switch_revoked_between_hint_and_tool(writable):
+def test_model_field_alone_cannot_start_review_even_if_switch_changes(writable):
     c, _, _, q, flags, calls = writable
     photo_groups(writable)
 
@@ -399,7 +404,7 @@ def test_switch_revoked_between_hint_and_tool(writable):
         return Response.model_validate(answer([], action="keep", reviewPhotoGroup=1))
 
     q.append(provider)
-    send(c, "米饭会不会估多了", expect=403)
+    send(c, "米饭会不会估多了")
     assert len(calls) == 1 and "image_url" not in str(calls)
 
 

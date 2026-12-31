@@ -44,6 +44,11 @@ class EditIntent(Contract):
     requestId: Id | None = None
 
 
+class DraftReference(Contract):
+    taskId: Id
+    expectedVersion: int = Field(strict=True, ge=1)
+
+
 class ProposalIntent(Contract):
     windowDay: str
     clientTurnId: Id
@@ -51,10 +56,13 @@ class ProposalIntent(Contract):
     expectedVersion: int | None = Field(None, strict=True, ge=1)
     draft: DraftIntent | None = None
     edit: EditIntent | None = None
+    merge: DraftReference | None = None
     ask: Short | None = None
 
     @model_validator(mode="after")
     def single(self):
-        if (self.draft is None) == (self.edit is None):
+        if sum(v is not None for v in (self.draft, self.edit, self.merge)) != 1:
             raise ValueError("select one action")
+        if self.merge and (not self.taskId or self.taskId == self.merge.taskId or self.ask is not None):
+            raise ValueError("select two different drafts")
         return self

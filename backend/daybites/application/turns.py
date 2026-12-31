@@ -149,7 +149,13 @@ def linked_input(scope, item, message):
     with rt.store.transaction() as tx:
         rt.check(tx, actor)
         parent = rt._task(tx, actor, item.task_id)
-    relation = relation_to(parent, message.fields)
+    # A selection is a new observation. An unanswered question or a single
+    # receipt is never permission to apply a different image to that record.
+    separate_photo = message.media and (
+        message.fields.get("newMeal") == "1"
+        or not (message.fields.get("text") or "").strip()
+    )
+    relation = "switch" if separate_photo else relation_to(parent, message.fields)
     if relation == "continue":
         return LinkedTurn(item, relation)
     # Keep both identifiers in the idempotency digest. Never send them to the model.

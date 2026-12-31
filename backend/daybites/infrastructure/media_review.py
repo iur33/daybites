@@ -1,14 +1,12 @@
 """One scoped, expiring media tool shared by the UI and agent. Text exits the tool."""
 
-import json
-
 from pydantic import Field, StrictInt
 
 from agent_core.contracts import Contract, Fault
 from agent_core.execution import Tool, Tools
 
 from ..agent.evidence import review_prompt
-from ..infrastructure.photo_lookup import PhotoLookup, read_images, review_group
+from ..infrastructure.photo_lookup import read_images, review_group
 
 
 class Selection(Contract):
@@ -19,18 +17,12 @@ class Observation(Contract):
     notes: str = Field(min_length=1, max_length=2000)
 
 
-class MediaReview(PhotoLookup):
-    def __init__(self, execution, groups, question):
+class MediaReview:
+    def __init__(self, execution, key, info, question):
         self.execution = execution
-        scope = execution.scope
-        super().__init__(
-            scope.store,
-            scope.token,
-            scope.actor.owner,
-            execution.task.conversation,
-            groups,
-            question,
-        )
+        self.owner = execution.scope.actor.owner
+        self.day = execution.task.conversation
+        self.key, self.info, self.question = key, info, question
         self.used = False
 
     def validate(self, db, key, required):
@@ -52,15 +44,17 @@ class MediaReview(PhotoLookup):
         if not live or order != list(range(required)) or required not in (1, 2, 3):
             raise Fault("photo_expired", 404)
 
-    async def run(self, model, arguments):
+    async def explicit(self, model, key):
+        if key != self.key:
+            raise Fault("photo_expired", 404)
         ex = self.execution
 
         async def read(actor, selection):
-            if selection.group > len(self.groups) or self.used:
+            if selection.group != 1 or self.used:
                 raise Fault("photo_expired", 404)
             self.used = True
-            key, info = self.groups[selection.group - 1]
-            with self.store.connection() as db:
+            info = self.info
+            with ex.scope.store.connection() as db:
                 self.validate(db, key, info["张数"])
                 photos = read_images(db, actor.owner, self.day, key)
             if len(photos) != info["张数"]:
@@ -85,24 +79,6 @@ class MediaReview(PhotoLookup):
             readonly=True,
         )
         result = await registry.invoke(
-            ex.scope.actor, "review_photo", arguments, ex.budget
+            ex.scope.actor, "review_photo", {"group": 1}, ex.budget
         )
-        return {**self.groups[arguments["group"] - 1][1], "观察": result["notes"]}
-
-    async def review(self, model, arguments):
-        try:
-            return await self.run(model, json.loads(arguments))
-        except ValueError:
-            return None
-        except Fault as e:
-            if e.code in ("invalid_arguments", "photo_expired"):
-                return None
-            raise
-
-    async def explicit(self, model, key):
-        index = next(
-            (i for i, (tid, _) in enumerate(self.groups, 1) if key == tid), None
-        )
-        if index is None:
-            raise Fault("photo_expired", 404)
-        return await self.run(model, {"group": index})
+        return {**self.info, "观察": result["notes"]}

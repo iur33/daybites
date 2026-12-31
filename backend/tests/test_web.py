@@ -853,7 +853,7 @@ def test_followup_rejects_stale_amount_or_unrelated_model_edit(web):
 
 
 @pytest.mark.parametrize("structured", [True, False])
-def test_model_requests_existing_group_once(web, monkeypatch, structured):
+def test_only_user_can_select_an_existing_group(web, monkeypatch, structured):
     c, other, queue, store = web
     seen = []
     generate = Replay.generate
@@ -872,16 +872,20 @@ def test_model_requests_existing_group_once(web, monkeypatch, structured):
     seen.clear()
     request = (answer([], action="keep", reviewPhotoGroup=2) if structured
                else call("review_photo", {"group": 2}))
-    queue.append([request, {"stage": "photoReview", "message": {"content": "碗底还有青菜"}},
-                  answer([], action="keep", reply="青菜")])
+    queue.append([request])
     data = c.post(LAB, data=form(text="后面那组碗底是什么？")).raise_for_status().json()
+    assert not data.get("photoText") and seen == [("meal", 0, False)]
+    seen.clear()
+    queue.append([{"stage": "photoReview", "message": {"content": "碗底还有青菜"}},
+                  answer([], action="keep", reply="青菜")])
+    data = c.post(LAB, data=form(text="碗底是什么？", retryPhotoTurn=first["photoTurn"])).raise_for_status().json()
     assert data["photoText"] == "碗底还有青菜"
-    assert seen == [("meal", 0, True), ("photoReview", 2, False), ("meal", 0, False)]
+    assert seen == [("photoReview", 2, False), ("meal", 0, False)]
     seen.clear()
     for client, text in [(c, "今天蛋白质够吗？"), (c, "不用再看照片，只看文字"), (other, "上次是什么？")]:
         queue.append([answer([], action="keep")])
         client.post(LAB, data=form(text=text)).raise_for_status()
-    assert seen == [("meal", 0, True), ("meal", 0, False), ("meal", 0, False)]
+    assert seen == [("meal", 0, False)] * 3
     with store.transaction() as db:
         db.execute("UPDATE media SET expires=0")
     queue.append([answer([], action="keep")])

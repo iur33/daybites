@@ -38,9 +38,44 @@ def with_amount(food, grams):
     return out
 
 
-def preserve_edits(prior, proposed, text):
+def _edit(old, new):
+    if key(old["name"]) != key(new["name"]) or new.get("differentRecipe"):
+        return new
+    if old["unit"] == new["unit"] == "g" and old["amount"] and new["amount"]:
+        edited = (
+            with_amount(old, new["amount"]) if old["amount"] != new["amount"] else old
+        )
+        return {**edited, "mealHint": new.get("mealHint") or old.get("mealHint")}
+    return new
+
+
+def patch_rows(previous, proposed, links, text):
+    """Resolve model references only against this revision. Omission never deletes."""
+    result = list(previous)
+    changed = set()
+    if len(proposed) != len(links):
+        raise ValueError("incomplete draft references")
+    for food, (row, quote) in zip(proposed, links, strict=True):
+        if row is None or not 0 <= row <= len(previous) or row in changed:
+            raise ValueError("ambiguous draft reference")
+        if row:
+            changed.add(row)
+        if not quote and row:
+            continue
+        if not quote or not quote.strip() or quote not in text:
+            raise ValueError("unverified draft change")
+        if row:
+            result[row - 1] = _edit(previous[row - 1], food)
+        else:
+            result.append(food)
+    return result
+
+
+def preserve_edits(prior, proposed, text, links=None):
     """Model outputs omit metadata. Copy unmentioned edits from the bound version."""
     previous = prior["foods"]
+    if links:
+        return patch_rows(previous, proposed, links, text)
     mentioned = {key(f["name"]) for f in previous if key(f["name"]) in key(text)}
     adding = bool(re.match(r"^(?:再加|还有|另外|加上|补充|漏了|再来)", text.strip()))
     result = list(proposed)
@@ -60,12 +95,32 @@ def preserve_edits(prior, proposed, text):
             result = list(previous)
             result[names.index(target)] = proposed[0]
             return result
+    # Older model responses contain names only. Retain every unaddressed row
+    # including same-name servings. Never guess which of two rows was edited.
+    old_names = [key(f["name"]) for f in previous]
+    new_names = [key(f["name"]) for f in proposed]
+    if not mentioned and set(old_names).isdisjoint(new_names):
+        return [*previous, *proposed]
     for old in previous:
         name = key(old["name"])
-        if sum(key(f["name"]) == name for f in previous) != 1:
+        if old_names.count(name) > 1:
+            if name in new_names:
+                raise ValueError("ambiguous draft name")
+            result.append(old)
             continue
         positions = [i for i, f in enumerate(proposed) if key(f["name"]) == name]
-        if not positions and adding and name not in mentioned:
+        if not positions:
+            # Only allow a verifiable one-for-one substitution, keeping every
+            # other row even when a partial model answer omits it.
+            unmatched = [n for n in new_names if n not in old_names]
+            if (
+                name in mentioned
+                and not adding
+                and len(unmatched) == 1
+                and unmatched[0] in key(text)
+                and sum(n in mentioned and n not in new_names for n in old_names) == 1
+            ):
+                continue
             result.append(old)
             continue
         if len(positions) != 1:

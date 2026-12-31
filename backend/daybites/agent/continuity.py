@@ -62,7 +62,8 @@ PREVIEW = re.compile(
 )
 QUANTITY = re.compile(
     r"(?:(?:确认|确定),?)?(?:(?:不过|但是|但|其实|我|一共|这次|刚才|那就|那碗|只|还|直接|请|帮我),?)*"
-    r"(?P<mode>剩下了?|剩余|剩了?|没吃|吃了?|吃下了?|实际吃了?|改为|改到|改成|调整为|调整到|实际)"
+    r"(?:现在|目前)?(?:想要?|要)?"
+    r"(?P<mode>剩下了?|剩余|剩了?|没吃|吃了?|吃下了?|实际吃了?|改为|改到|改成|调(?:整)?[为到]|实际)"
     r"(?:是|约|大概|大约)?(?P<grams>\d{1,6}(?:\.\d{1,3})?)(?:克|g)(?:吧|了)?",
     re.IGNORECASE,
 )
@@ -83,12 +84,13 @@ class Continuation:
         return self
 
 
+def option_label(row):
+    amount = f" {row['amount']:g} {row['unit']}" if row["amount"] else ""
+    return f"{MEALS[row['meal']]}的{row['name']}{amount}"
+
+
 def clarify(pairs):
-    labels = [
-        f"{MEALS[r['meal']]}的{r['name']}"
-        + (f" {r['amount']:g} {r['unit']}" if r["amount"] else "")
-        for _, r in pairs
-    ]
+    labels = [option_label(row) for _, row in pairs]
     return (
         "要调整哪一份？"
         + "、".join(f"{i}. {s}" for i, s in enumerate(labels, 1))

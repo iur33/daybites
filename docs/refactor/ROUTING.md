@@ -14,13 +14,17 @@
 
 ## 从请求到提交
 
+用户只回答「第二份」时可以沿用之前的改动。若同时提出新要求，只继承选中的记录，重新校验操作和份量。拒绝旧要求或没说清新值时，先追问。目标、餐次、份量和每次提交的版本分别核对。
+
+照片默认开启独立草稿。继续对话时，[按行更新草稿](../../backend/daybites/domain/draft.py)依据当前版本的行号和本轮原话合并更改，省略的行继续保留。[合并两份草稿](../../backend/daybites/application/draft_merge.py)需要用户选定另一份草稿，同时校验两份草稿的版本。合并不写账，任一版本已变化则保留原有内容，待用户重新核对。
+
 | 职责 | 实现与约束 |
 | --- | --- |
 | 关联当前任务 | [网页](../../src/client/turn-routing.ts) 判断是否可走快捷操作。[请求](../../src/app/lab/useTaskActions.ts) 携带任务和版本。[服务端](../../backend/daybites/application/turns.py) 检查账号、会话和有效期，区分接续、插问、另起一餐和从草稿切到已入账项。 |
 | 判断能做什么 | [Route](../../backend/daybites/agent/routing.py) 分开判断能否提出更正和能否新增草稿。普通文本不会因缺少某个动词而失去预览工具。明确只读、假设、拒绝修改等限制优先。 |
 | 回答缺项 | [Dialogue](../../backend/daybites/agent/dialogue.py) 判断当前回复接续哪项任务。[追问处理](../../backend/daybites/agent/clarification.py) 区分原份量和更正值，保存待补的目标、份量、总重或草稿归属。用[稳定引用](../../backend/daybites/agent/continuity.py)找回原行。 |
 | 调用模型 | [请求编排](../../backend/daybites/application/recognition.py) 先检查确定性快捷操作。需要模型时，[主循环](../../backend/daybites/harness.py) 从同一次响应读取动作及可选的 `intent`。拆餐仅针对符合条件的新餐，仍可回到单次识别。 |
-| 调用工具 | [工具循环](../../backend/daybites/agent/tool_loop.py) 管理轮次与次数。[工具执行器](../../backend/daybites/infrastructure/tool_session.py) 检查本次登录、权限、参数、预算和新证据。历史原图另经[照片复查](../../backend/daybites/infrastructure/media_review.py)检查授权和过期时间。 |
+| 调用工具 | [工具循环](../../backend/daybites/agent/tool_loop.py) 管理轮次与次数。[工具执行器](../../backend/daybites/infrastructure/tool_session.py) 检查本次登录、权限、参数、预算和新证据。只有用户显式选中的历史照片才能经过[照片复查](../../backend/daybites/infrastructure/media_review.py)检查授权和过期时间后发送给模型。 |
 | 核对差异 | 当日单项可直接提出候选。跨日和批量更正须先读取源行。直接候选、工具候选和对话内的份量快捷更正都要核对目标与操作。手工编辑和本地快捷指令经[提案服务](../../backend/daybites/application/proposals.py)在当前账本上试算。 |
 | 写入 | 模型没有提交工具。展示后才能确认当前提案，确认时再校验账号、版本、焦点、重复风险与快照。重复的确认请求可取回同一回执。 |
 
