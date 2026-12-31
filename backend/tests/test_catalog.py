@@ -55,6 +55,28 @@ def test_cut_method_skin(name, code, kcal):
     assert (found.code, found.values["kcal"]) == (code, kcal)
 
 
+@pytest.mark.parametrize(
+    "name",
+    ["烤鸡腿没去皮", "未去皮烤鸡腿", "不去皮烤鸡腿", "没有去皮的烤鸡腿"],
+)
+def test_negated_skin_removal_is_a_search_hint_only(name):
+    lib = catalog()
+    assert lib.match(name) is None
+    assert lib.search(name, limit=1)[0].code == "us:173617"
+
+
+@pytest.mark.parametrize("name", ["不带皮烤鸡腿", "烤鸡腿皮没吃"])
+def test_skin_not_eaten_still_matches_skinless(name):
+    lib = catalog()
+    assert lib.match(name).code == "us:172380"
+    assert [row.code for row in lib.search(name)] == ["us:172380"]
+
+
+def test_unspecified_skin_keeps_both_choices():
+    choices = {row.code for row in catalog().search("烤鸡腿")}
+    assert choices == {"us:173617", "us:172380"}
+
+
 def test_cross_check_chicken_sources():
     for (part, cook, skin), code in VARIANTS.items():
         row = catalog().items[code]
@@ -85,6 +107,8 @@ def test_cross_check_chicken_sources():
         "鸡腿饭",
         "烤鸡腿堡",
         "带皮烤鸡腿不吃皮",
+        "烤鸡腿没去皮但皮没吃",
+        "烤鸡腿可能没去皮",
         "生烤鸡腿去皮",
         "鸡腿菇",
         "番茄炒蛋",

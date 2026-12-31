@@ -150,16 +150,21 @@ SKIN = {
     "去皮": "去皮|剥皮|不带皮|不含皮|不吃皮|无皮|皮没吃|没吃皮|没皮",
     "带皮": "带皮|含皮|有皮|连皮|吃皮",
 }
+NEGATED_SKIN_REMOVAL = r"没(?:有)?去皮|未去皮|不去皮"
 
 
 def poultry(text):
     text = normalize(text)
+    negated_removal = re.search(NEGATED_SKIN_REMOVAL, text)
     attrs = []
     for group in (PARTS, COOKED, SKIN):
         label = next((k for k, pat in group.items() if re.search(pat, text)), "")
         if label:
             text = re.sub(group[label], "", text, count=1)
         attrs.append(label)
+    if attrs[2] == "去皮" and negated_removal:
+        # Keep the negation in the remainder so this hint never makes an exact match.
+        attrs[2] = "带皮"
     if attrs[1] == "生" and "熟" in text:
         return None
     if not attrs[0] or re.search(
@@ -182,7 +187,7 @@ def described_poultry(name, note):
     if not parsed or parsed[3]:
         return name
     if re.search(
-        r"没(有)?去皮|未去皮|不去皮|并非|不是|非油炸|煮|或|未知|不详|推测|疑似|看不出|看不清|可能|假设",
+        rf"{NEGATED_SKIN_REMOVAL}|并非|不是|非油炸|煮|或|未知|不详|推测|疑似|看不出|看不清|可能|假设",
         name + " " + note,
     ):
         return ""
