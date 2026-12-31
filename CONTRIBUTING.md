@@ -89,7 +89,7 @@ pnpm install --frozen-lockfile
 | 账本与回执 | `(cd backend && .venv/bin/python -m pytest -q tests/test_runtime_web.py)` | 先预览，确认后只写一次，旧版本或并发修改不会覆盖新记录 |
 | 界面交互 | `pnpm typecheck`，再用下方浏览器命令验证 | 小屏布局、键盘操作、出错和恢复路径 |
 | 可编辑草稿与离线食物库 | `(cd backend && .venv/bin/python -m pytest -q tests/test_catalog.py tests/test_editable_draft.py)` | 保留手动修改、原始依据、重置和未知营养项 |
-| 模型配置 | `(cd backend && .venv/bin/python -m pytest -q tests/test_site_model.py)` | 管理员权限、服务商切换和密钥保护 |
+| 模型配置 | `(cd backend && .venv/bin/python -m pytest -q tests/test_site_model.py)` | 新站默认关闭、旧站兼容、管理员权限和换密钥 |
 
 **和自动检查保持一致。** [GitHub Actions](.github/workflows/verify.yml) 在面向主分支的 PR 和主分支更新时做持续集成（CI），自动验证提交能否通过测试和构建。完整网页测试会调用 Python 账本代码，需要两套依赖。使用没有站点环境文件的干净副本运行[验证脚本](evals/verify.py)。它会检查通用内核与协议、Python 静态规则、后端测试、账本回放、模拟多轮对话、网页测试和类型。第二行另做网页生产构建。
 
@@ -108,5 +108,6 @@ backend/.venv/bin/python evals/verify.py --browsers chromium
 ## 提交前再看一眼
 
 - 自动检查失败时，打开 PR 的 **Checks** 查看首个失败步骤。写清本地运行过的命令和未运行的原因，避免只写“测试通过”。
+- 把自己当作第一次部署的用户。先用空配置走一遍，再换一家服务商核对界面、隐私说明和请求去向。通用教程和截图避免写死某个站点的地址、型号、配额或单价。已有站点才需要的设置放在升级说明里。
 - 修改账本结构时说明旧数据如何读取、迁移失败后怎样恢复。涉及模型、语音或联网服务时写明会发出哪些数据、何时产生费用和如何关闭。
 - 修改营养资料前先看[数据来源和许可](NOTICE.md)与[生成说明](docs/NUTRITION.md#数据更新和验证)，保留第三方署名。提交的项目代码按 [MIT 许可证](LICENSE)分发。请勿提交个人数据、训练日志、模型权重或签名材料。

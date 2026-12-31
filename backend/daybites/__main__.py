@@ -2,15 +2,15 @@
 
 import argparse
 import asyncio
-import os
 import sys
 
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from .api import Case, Run
 from .context import encode
 from .harness import Harness
-from .model import ModelError, Paratera, Replay
+from .infrastructure.site_model import Update
+from .model import ModelError, Replay
 
 
 async def main():
@@ -18,17 +18,16 @@ async def main():
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Send input to Paratera (billable). Reads only DAYBITES_PY_MODEL and DAYBITES_PY_KEY.",
+        help="Use DAYBITES_PY_PROVIDER, DAYBITES_PY_MODEL and the provider's API key (billable).",
     )
     args = parser.parse_args()
     data = sys.stdin.buffer.read()
     if args.live:
+        try:
+            model = Update.from_environment().chat_model()
+        except ValueError as error:
+            parser.error(str(error))
         case = Case.model_validate_json(data)
-        if not os.getenv("DAYBITES_PY_MODEL") or not os.getenv("DAYBITES_PY_KEY"):
-            parser.error("missing isolated model settings")
-        model = Paratera(
-            os.environ["DAYBITES_PY_MODEL"], SecretStr(os.environ["DAYBITES_PY_KEY"])
-        )
     else:
         case = Run.model_validate_json(data)
         model = Replay(case.responses)

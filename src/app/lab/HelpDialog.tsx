@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { BookOpen, ShieldCheck, X } from "lucide-react";
 import Image from "next/image";
-import { providerNames, type ModelProvider } from "@/lib/site-model";
+import { providerLabel, voiceLabels, type SiteServices } from "@/lib/site-model";
 import "./help.css";
 
 function Guide() {
@@ -12,7 +12,7 @@ function Guide() {
   return <>
     <ol className="quick-guide">
       <li><b>拍照或打字</b><p>照片和文字可以一起发，写「还有一杯牛奶」会合并估算。只记部分食物请说明。只发餐前照默认吃完。有剩菜，再拍一张。点聊天里的照片可查看大图，展开「查看照片解析」可看估算依据。点「引用原图追问」后输入想核对的内容。</p></li>
-      <li><b>语音补充</b><p>点发送键左侧的麦克风，说完点勾转成文字，点叉取消。可以连续录音或搭配照片，核对文字后再发送。</p></li>
+      <li><b>语音补充</b><p>站点启用语音转写后，点发送键左侧的麦克风，说完点勾转成文字，点叉取消。可以连续录音或搭配照片，核对文字后再发送。</p></li>
       <li><b>直接改草稿</b><p>点菜名改做法、餐次、数量、营养或备注。可添加或移除食物，点「撤销」退一步，点「重置」恢复这餐第一次显示的草稿。继续发消息时会带上当前草稿，核对后再确认记入。</p></li>
       <li><b>查热量 · 手动记</b><p>不用模型也能查食物和做法。先选部位、生熟和是否吃皮，再填食物总重和需要扣除的骨头或剩余。油和调料只填额外吃下的量。热量为参考值，未提供的营养记为未知。</p></li>
       <li><b>用外卖订单记餐</b><p>只发订单先保留菜品。再说「计入今天的早餐」，核对后确认。送达时间不决定餐次。</p></li>
@@ -36,7 +36,10 @@ function Guide() {
   </>;
 }
 
-function Privacy({ provider }: { provider?: ModelProvider | null }) {
+function Privacy({ services }: { services: SiteServices }) {
+  const { modelProvider: provider } = services;
+  const voice = voiceLabels(services);
+  const transcriber = services.voiceProviders ? voice[0] : voice.join(" 或 ");
   return <>
     <p className="guide-hint">食迹 DayBites · 自建版</p>
     <h3>账号与登录</h3>
@@ -44,10 +47,10 @@ function Privacy({ provider }: { provider?: ModelProvider | null }) {
     <h3>记餐和食品库</h3>
     <p>为了跨设备查看，服务器按账号保存饮食记录、日期、营养数据、估算说明、估算温度、目标、食品库、待确认的入库建议。记录中可能包含你提供的饮食信息。</p>
     <h3>图片、对话与第三方处理</h3>
-    <p>{provider ? `本站当前使用 ${providerNames[provider]} 处理智能识别。` :
+    <p>{provider ? `本站当前使用 ${providerLabel(provider)} 处理智能识别。` :
       provider === null ? "本站当前未启用模型识别。" : "本站管理员选择识别服务。"}
       管理员可以切换服务商。本站成员共用站点配置，密钥由部署者提供或加密保存在本站服务器。</p>
-    {provider === "paratera" && <p>语音输入由你主动开启。点完成或录满 60 秒后，本站会将录音交给腾讯云一句话识别，未配置腾讯云或当月额度用完时改用并行智算云 GLM 转写。本站不保存录音，也不将音频用于共享样本。录音时取消不会上传，转写中取消只能停止等待。转写文字可编辑，点发送后按普通文字处理，适用相同的共享设置。</p>}
+    {voice.length > 0 && <p>语音输入由你主动开启。点完成或录满 60 秒后，本站会将录音交给 {transcriber} 转写。{services.voiceProviders && voice[1] && `首选服务当月额度用完后改由 ${voice[1]} 转写。`}本站不保存录音，也不将音频用于共享样本。录音时取消不会上传，转写中取消只能停止等待。转写文字可编辑，点发送后按普通文字处理，适用相同的共享设置。</p>}
     <p>常见食物优先在本地匹配。需要智能识别时，食迹会将本次文字和压缩照片、当前草稿、同一账号设备当地当天的对话、食物识别文字明细、所选日账本明细与目标交由本站配置的模型服务商处理。还会提供当日营养合计、缺失项和你确认的饮食习惯和个人菜名词表。每次智能对话还会发送本账号完整菜名词表、固定做法的每百克参考值和营养库品名与别名。确认餐次时只收录你选中的新菜名。对话中核对过的营养表、官网标准份和食品勺重换算经你同意才会存入营养库。智能识别会参考已保存的食品换算。候选习惯经你确认才会保存，可在「食品库 → 习惯表」修改或删除。根据对话需要，模型可查询本人食品库和过去 365 天内的账本。图片或复杂餐次可能由同一模型再次复核，复核可能再次处理本次照片。一次智能识别按一次额度统计，工具调用和复核产生的模型用量都计入 Token。</p>
     <p>主页点发送才提交照片，后续对话默认只带解析文字。引用原图、要求重新看图或继续澄清未识别的份量时，服务器会单独将对应照片交给同一模型复查，只将复查文字带入对话。服务器按账号临时保存当天消息、回复、识别文字和压缩照片。点聊天中的照片可看大图，刷新或在其他设备登录同一账号也能查看。聊天照片与可选的记餐样本共享分开保存。跨天不再带入，消息和聊天照片满 24 小时后在下次读写时清除。超长对话仅发送最近的完整轮次。刷新后未确认的草稿和修改不会自动入账。食品库智能填入在选图后或文字输入停顿后可能自动提交。请先裁掉人脸、地址、订单号等无关信息。</p>
     <p>对话临时存储与账本和自愿共享样本分开。第三方服务如何处理及保留请求取决于其自身政策。</p>
@@ -66,7 +69,7 @@ function Privacy({ provider }: { provider?: ModelProvider | null }) {
   </>;
 }
 
-export function HelpDialog({ privacy = false, provider }: { privacy?: boolean; provider?: ModelProvider | null }) {
+export function HelpDialog({ privacy = false, services = {} }: { privacy?: boolean; services?: SiteServices }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const title = privacy ? "隐私协议" : "食迹使用教程";
@@ -83,7 +86,7 @@ export function HelpDialog({ privacy = false, provider }: { privacy?: boolean; p
         <h2>{title}</h2>
         <button type="button" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={21} /></button>
       </div>
-      {open && <div className="help-content">{privacy ? <Privacy provider={provider} /> : <Guide />}</div>}
+      {open && <div className="help-content">{privacy ? <Privacy services={services} /> : <Guide />}</div>}
     </dialog>
   </>;
 }

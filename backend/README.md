@@ -15,11 +15,38 @@
 
 ## 站点模型配置
 
-默认从网页配置。管理员登录后，`GET /api/site-model` 查看来源、服务商、模型和启用状态，`PUT` 同时设置服务商、模型及新密钥，`DELETE` 移除已保存的配置。普通成员可在会话中看到当前服务商。仅使用[预设服务地址](daybites/model.py)，不跟随重定向。管理员可修改全站模型，授权前请核对账号。正在运行的一轮仍用开始时的配置。
+新站默认不开启模型。管理员可以在[网页设置](../README.md#3-配置我的模型)选择 OpenAI 或 DeepSeek，填写与服务商匹配的模型名称和 API Key。全站共用配置。只有管理员可以更改，普通成员可以在隐私说明里查看当前服务商。
+
+`GET /api/site-model` 返回配置来源、可选服务商、当前模型和语音服务。`PUT` 一次提交服务商、模型和新密钥，`DELETE` 移除已保存的配置。请求目标由后端的[预设地址](daybites/model.py)决定。网页不能指定任意地址，服务端不跟随重定向。运行中的对话轮次继续使用开始时的配置。
+
+### 从服务器配置
+
+以下变量只传给 Python 服务。请通过部署环境的密钥管理功能注入凭据，避免放进前端构建变量、仓库或命令历史。
+
+| 后端变量 | 用途 |
+| --- | --- |
+| `DAYBITES_PY_PROVIDER` | 明确选择 `openai` 或 `deepseek`，对应 OpenAI 或 DeepSeek 的预设地址 |
+| `DAYBITES_PY_MODEL` | 服务商提供的模型标识 |
+| `DAYBITES_OPENAI_API_KEY` 或 `DAYBITES_DEEPSEEK_API_KEY` | 只设置所选服务商对应的密钥。更换服务商时不会沿用另一家的密钥 |
+| `DAYBITES_PY_LIVE` | 新站先配齐以上三项，再设为 `1` 启用。设为 `0` 强制关闭。不设置时使用网页配置 |
+
+服务器管理期间，网页上的模型设置只读。移除 `DAYBITES_PY_LIVE` 并重启会重新加载原来加密保存的配置。模型名、密钥或显式指定的服务商无效时，识别保持关闭，手动记餐和查库仍可用。
+
+离线回放无需上述变量。只有显式使用 `python -m daybites --live` 或为验收脚本添加 `--provider` 时才会调用真实服务，可能产生费用。两者都要求单独提供上表前三项，缺少服务商会在发送前退出。
+
+用量统计保留输入、输出、缓存命中和未返回用量的请求数。历史用量没有逐次记录模型和单价，无法准确换算费用。旧测试接口和验收脚本保留 `yuan` 字段，值为 `null`，表示费用未知。实际费用以服务商账单为准。
+
+### 升级已有站点
+
+- 已通过网页保存的旧服务商可以继续使用和编辑。切换或清除前请备份原配置。切换后新密钥仅用于新选择的服务商。
+- 旧变量 `DAYBITES_PY_KEY` 仅用于 Paratera。旧站保持 `DAYBITES_PY_LIVE=1`、只提供旧密钥且未指定服务商时，继续使用原地址并在启动时提示。要保留该配置，请显式设为 `DAYBITES_PY_PROVIDER=paratera`。切换到其他服务商时请移除旧密钥。新密钥缺少服务商、服务商名称无效或密钥不匹配时，服务不会发起请求。
+- 语音转写仅在上述兼容服务上可用。默认由该服务的 GLM 转写。另行配置 `DAYBITES_TENCENT_SECRET_ID` 和 `DAYBITES_TENCENT_SECRET_KEY` 后优先使用腾讯云一句话识别。资源包耗尽时当次及当月后续请求改由 GLM 处理，按北京时间换月或进程重启后再尝试腾讯云。GLM 转写计入本站统计。通用选项的密钥不会用于转写。
+
+### 密钥与备份
 
 - 加密保存的凭据位于 SQLite 的 `site_meta`，同时校验服务商、请求地址、用途及模型名。默认首次保存时生成独立的 32 字节密钥文件 `.lab/.daybites-credential.key`。可在首次保存前通过 `DAYBITES_CREDENTIAL_KEY` 提供 32 个随机字节的标准 Base64 编码。此密钥仅用于本站凭据保护，与登录密钥分开。
 - 限制数据库和凭据文件的读取权限，分别备份。两者一起泄露时无法保护 API Key。更换凭据密钥前先清除旧配置。无法解密时智能识别保持关闭，恢复原密钥后重启或重新填写。不要把密钥写入网页构建变量、示例文件或提交记录。
-- 单个 API 进程维护当前配置。环境变量模式优先级和语音条件见[快速开始](../README.md#3-配置我的模型)。启用模型前可先运行[离线测试](tests/test_site_model.py)，它使用模拟服务响应检查账号权限、密钥保护、服务切换和两版接口。
+- 单个 API 进程维护当前配置。启用模型前可先运行[离线测试](tests/test_site_model.py)，它使用模拟服务响应检查账号权限、密钥保护、服务切换和两版接口。
 
 ## 任务框架与服务端确认
 
@@ -27,18 +54,18 @@
 
 `agent_core` 定义通用运行协议，`runtime_adapters` 提供内存和 SQLite 两种实现，`reference_app` 用于独立验证。食迹在 `daybites/web/runtime_api.py` 装配 V2，`application` 协调请求、提案和写入，`domain` 处理纯业务规则，`agent` 处理拆分和多轮续接，`infrastructure` 连接模型、账号和数据。旧入口共用同一份账本。
 
-[本地入口](local_v2.py) 加载 [V2 配置](examples/local-v2.json)。[兼容配置](examples/runtime-v2.json)默认将新任务分配给 V1。开发环境的 `create_app` 只有显式传入 `runtime_config` 才装配 V2。在远端隔离目录从仓库根运行 `python -B -X utf8 evals/verify.py` 可检查协议、边界、重启、并发、旧接口和业务验收。`--browsers msedge webkit` 额外测试构建、浏览器与交互图。
+[本地入口](local_v2.py) 加载 [V2 配置](examples/local-v2.json)。[兼容配置](examples/runtime-v2.json)默认将新任务分配给 V1。开发环境的 `create_app` 只有显式传入 `runtime_config` 才装配 V2。在不含站点配置的仓库副本根目录运行 `python -B -X utf8 evals/verify.py` 可检查协议、边界、重启、并发、旧接口和业务验收。`--browsers chromium webkit` 额外测试构建、浏览器与交互图。
 
 ## 兼容入口与共用组件
 
 1. [账号模块](daybites/infrastructure/accounts.py) 核验登录码和服务端会话，停用账号会注销已有会话。
-2. [recognition.py](daybites/application/recognition.py) 处理文字、照片、草稿与额度。[voice.py](daybites/web/voice.py) 只返回可编辑文字，音频为 16 kHz 单声道 PCM16 WAV，最长 60 秒。使用 Paratera 时可设置 DAYBITES_TENCENT_SECRET_ID、DAYBITES_TENCENT_SECRET_KEY 启用腾讯云一句话识别，保持腾讯云后付费关闭。资源包耗尽后当次及当月后续请求走 GLM，按北京时间换月重试腾讯云。状态缓存在服务进程中，重启后重新探测。未配置腾讯云时沿用 GLM。GLM 转写用量计入本站统计。
+2. [recognition.py](daybites/application/recognition.py) 处理文字、照片、草稿与额度。[voice.py](daybites/web/voice.py) 只返回可编辑文字，音频为 16 kHz 单声道 PCM16 WAV，最长 60 秒。可用服务和回退条件见[旧站升级说明](#升级已有站点)。
 3. [context.py](daybites/context.py)、[harness.py](daybites/harness.py) 与 [prompts.json](daybites/prompts.json) 分别管理输入、模型执行和提示词。[账本服务](daybites/application/ledger_commands.py) 调用 [领域逻辑](daybites/domain/journal.py) 处理确认后的变更。
 4. [media.py](daybites/web/media.py) 和 [exports.py](daybites/infrastructure/exports.py) 按授权管理样本、审核和 JSONL 导出。临时聊天图片单独过期。
 
 ## 测试与迁移
 
-- 本地默认离线。启用模型后会将请求发送至所选服务商，可能产生调用费用。DAYBITES_PY_OFFICIAL=1 开启菜单查询。
+- 默认使用离线测试。显式设置 `DAYBITES_PY_OFFICIAL=1` 才会启用餐厅公开菜单查询，该开关与食迹官方站的注册和模型配置无关。
 - `tests/golden.json` 和 `tests/legacy-transitions.jsonl` 是从迁移前版本导出的合成基线。使用根目录中的验证命令。更改提示词或协议时先审查差异。
 - `rehearse.py` 仅对归并 WAL 的独立备份进行临时匿名演练。
 - V1 异步任务使用进程内存。V2 将任务、提案和回执放入 SQLite，执行中的协程仍在单个服务进程内。服务重启将未完成执行标为中断或失败，保留可查结果，不自动重发状态不明的外部调用。

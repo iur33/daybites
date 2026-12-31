@@ -1,11 +1,15 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { ChevronRight, SlidersHorizontal } from "lucide-react";
 import { siteModelApi } from "@/client/api";
-import { providerNames, type ModelProvider, type SiteModelInfo } from "@/lib/site-model";
+import { providerLabel, providerOptions, voiceLabels, type ModelProvider, type SiteModelInfo, type SiteServices } from "@/lib/site-model";
 import { Sheet } from "../ui";
 import styles from "./SiteModel.module.css";
 
-export function SiteModel({ changed }: { changed: (provider: ModelProvider | null) => void }) {
+function services(info: SiteModelInfo): SiteServices {
+  return { modelProvider: info.provider, voiceProviders: info.voiceProviders };
+}
+
+export function SiteModel({ changed }: { changed: (value: SiteServices) => void }) {
   const [info, setInfo] = useState<SiteModelInfo>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -17,7 +21,7 @@ export function SiteModel({ changed }: { changed: (provider: ModelProvider | nul
     siteModelApi.read(controller.signal).then(result => {
       if (controller.signal.aborted) return;
       setInfo(result);
-      changed(result.enabled ? result.provider : null);
+      changed(services(result));
     }).catch(() => {
       if (!controller.signal.aborted) setFailed(true);
     });
@@ -34,7 +38,7 @@ export function SiteModel({ changed }: { changed: (provider: ModelProvider | nul
       <SlidersHorizontal size={20} aria-hidden />
       <span>
         <strong>配置我的模型</strong>
-        <small>{info.enabled ? providerNames[info.provider] + " · " + info.model
+        <small>{info.enabled ? providerLabel(info.provider) + " · " + info.model
           : info.source === "saved" ? "无法解密已保存的配置" : "暂未启用智能识别"}</small>
       </span>
       <ChevronRight size={18} aria-hidden />
@@ -43,7 +47,7 @@ export function SiteModel({ changed }: { changed: (provider: ModelProvider | nul
     {open && <ModelEditor info={info} close={() => setOpen(false)} saved={next => {
       setOpen(false);
       setInfo(next);
-      changed(next.enabled ? next.provider : null);
+      changed(services(next));
       setNotice(next.enabled ? "已启用本站模型，首次识别时将使用新配置。" : "已清除本站密钥，智能识别已关闭。");
     }} />}
   </>;
@@ -53,6 +57,7 @@ function ModelEditor({ info, close, saved }: {
   info: SiteModelInfo; close: () => void; saved: (next: SiteModelInfo) => void;
 }) {
   const [provider, setProvider] = useState<ModelProvider | "">(info.provider ?? "");
+  const voice = voiceLabels(services(info));
   const secure = location.protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -85,8 +90,8 @@ function ModelEditor({ info, close, saved }: {
   }
   return <Sheet title="配置我的模型" close={close} busy={busy} error={error}>
     {info.source === "environment" ? <div className="stack">
-      <strong className={styles.current}>{info.enabled ? providerNames[info.provider] + " · " + info.model : "模型识别已关闭"}</strong>
-      {info.invalidEnvironment && <p role="alert">服务器模型配置不完整或格式有误，请检查 DAYBITES_PY_MODEL 和 DAYBITES_PY_KEY。</p>}
+      <strong className={styles.current}>{info.enabled ? providerLabel(info.provider) + " · " + info.model : "模型识别已关闭"}</strong>
+      {info.invalidEnvironment && <p role="alert">服务器模型配置不完整或格式有误，请检查服务商、模型名和该服务商对应的密钥。</p>}
       <p>此站点由服务器环境变量管理。要在这里配置模型，请部署者先取消服务器的 DAYBITES_PY_LIVE 设置并重启后端。</p>
     </div> : !secure ? (
       <p role="alert">为了保护密钥，请通过 HTTPS 或在服务器本机通过 localhost 打开设置。</p>
@@ -99,7 +104,7 @@ function ModelEditor({ info, close, saved }: {
           setProvider(event.target.value as ModelProvider); setError("");
         }}>
           <option value="" disabled>请选择服务商</option>
-          {Object.entries(providerNames).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          {providerOptions(info).map(id => <option key={id} value={id}>{providerLabel(id)}</option>)}
         </select>
       </label>
       <label key={"model-" + provider}>模型名称
@@ -111,7 +116,7 @@ function ModelEditor({ info, close, saved }: {
           autoCapitalize="none" spellCheck={false} placeholder="输入所选服务商的密钥" />
       </label>
       <small>密钥加密保存在本站服务器，每次修改都需重新填写。请选用支持工具调用的模型，识别照片还需要视觉能力。
-        {provider && provider !== "paratera" && "此服务商暂不支持语音转写。"}
+        {provider && (provider === info.provider && voice.length > 0 ? "语音转写由 " + voice.join(" 或 ") + " 提供。" : "当前选择未启用语音转写。")}
       </small>
       <button type="submit" className="primary" disabled={!provider || busy}>{busy ? "处理中…" : "保存并启用"}</button>
       {info.source === "saved" && <button type="button" className="danger" onClick={() => {

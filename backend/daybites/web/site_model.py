@@ -41,6 +41,7 @@ def register(app, store, token, models):
             body = await req.body()
             require(len(body) <= 8192, "配置过长", 413)
             value = Update.model_validate_json(body)
+            require(value.provider in models.available_providers, "本站未启用此服务商", 400)
         with store.transaction() as db:
             authorize(db, req)
             try:

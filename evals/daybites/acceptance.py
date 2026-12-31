@@ -17,12 +17,11 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
-from pydantic import SecretStr
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 from daybites.database import Sandbox, totals
-from daybites.model import Paratera
+from daybites.infrastructure.site_model import PROVIDER_KEYS, Update
 from daybites.web.app import create_app
 from daybites.web.storage import provision, today
 from tests.e2e_provider import Fixture
@@ -362,7 +361,7 @@ def scenario(c, key, observations):
     raise AssertionError("unknown_case")
 
 
-def trial(policy, key, live):
+def trial(policy, key, live_model):
     seen = []
 
     class Model:
@@ -378,13 +377,7 @@ def trial(policy, key, live):
                 raise AssertionError("limit")
             return await source.generate(stage, inputs, tools, limit)
 
-    source = (
-        Paratera(
-            os.environ["DAYBITES_PY_MODEL"], SecretStr(os.environ["DAYBITES_PY_KEY"])
-        )
-        if live
-        else Fixture()
-    )
+    source = live_model or Fixture()
     settings = {
         "runtime_assignment": "v2",
         "v2_enabled_kinds": ["meal", "query", "edit", "save"],
@@ -429,16 +422,17 @@ def trial(policy, key, live):
                     "output": tokens["output"],
                     "cached": tokens["cached"],
                     "missing": tokens["missing"],
-                    "yuan": round(tokens["yuan"], 6)
-                    if live and not tokens["missing"]
-                    else None,
+                    "yuan": tokens["yuan"],
                 }
     return result
 
 
 def run():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--provider", action="store_true")
+    parser.add_argument(
+        "--provider", action="store_true",
+        help="Use the explicitly configured DAYBITES_PY_PROVIDER (billable).",
+    )
     parser.add_argument("--policies", nargs="+", default=["parity", OPT, ROUTED])
     parser.add_argument(
         "--cases",
@@ -457,18 +451,23 @@ def run():
     args = parser.parse_args()
     for key in list(os.environ):
         if key.startswith("DAYBITES_") and key not in (
+            "DAYBITES_PY_PROVIDER",
             "DAYBITES_PY_MODEL",
-            "DAYBITES_PY_KEY",
+            *PROVIDER_KEYS.values(),
             "DAYBITES_PY_PROXY",
         ):
             del os.environ[key]
+    try:
+        model = Update.from_environment().chat_model() if args.provider else None
+    except ValueError as error:
+        parser.error(str(error))
     cases = args.cases or ["single", "combined", "measured", "after", "sodium"] + (
         ["visual"] if args.provider else []
     )
     failed = False
     for key in cases:
         for policy in args.policies:
-            row = trial(policy, key, args.provider)
+            row = trial(policy, key, model)
             failed |= row["outcome"] != "pass" and (
                 policy == ROUTED or (policy == OPT and key not in CONVERSATIONS)
             )

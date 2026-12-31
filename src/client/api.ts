@@ -3,7 +3,6 @@ import { withDeadline } from "./request-deadline";
 import type { Account, AnalysisRequest, JournalApi, Photos } from "@/lib/contracts";
 import { DuplicateWarning } from "@/lib/meal-duplicates";
 import { LedgerError } from "@/lib/errors";
-import type { AnalysisProvider } from "@/lib/journal";
 
 async function send<T>(path: string, init?: RequestInit, timeout = 90_000): Promise<T> {
   return withDeadline(timeout, async signal => {
@@ -33,15 +32,16 @@ export const siteModelApi = {
   clear: () => send<SiteModelInfo>("site-model", { method: "DELETE" }, 12_000),
 };
 
-async function analyze<T extends object>(input: AnalysisRequest | { mode: "label"; text: string }, photos: Photos,
-  provider: AnalysisProvider = "openai"): Promise<T> {
+async function analyze<T extends object>(input: AnalysisRequest | { mode: "label"; text: string }, photos: Photos): Promise<T> {
   const body = new FormData();
   for (const [key, value] of Object.entries(input)) {
     if (value !== undefined) body.append(key, typeof value === "string" ? value : JSON.stringify(value));
   }
   photos.forEach((file, index) => body.append("photos", file, `photo-${index + 1}.jpg`));
   type Reply = T | { jobId: string };
-  let reply = await send<Reply>("analyze", { method: "POST", body, headers: { "X-DayBites-Provider": provider } });
+  let reply = await send<Reply>("analyze", {
+    method: "POST", body, headers: { Prefer: "respond-async" },
+  });
   const until = Date.now() + 360_000;
   let failures = 0;
   while ("jobId" in reply) {
@@ -65,8 +65,8 @@ export const httpApi: JournalApi = {
   history: month => send("history?month=" + encodeURIComponent(month)),
   read: day => send("ledger?day=" + encodeURIComponent(day), { headers: { "X-DayBites-Runtime":"2" } }),
   write: (day, mutation) => send("ledger?day=" + encodeURIComponent(day), { ...post(mutation), headers: { "Content-Type":"application/json", "X-DayBites-Runtime":"2" } }),
-  analyze: (input, photos, provider) => analyze(input, photos, provider),
-  scanLabel: (text, photos, provider) => analyze({ mode: "label", text }, photos, provider),
+  analyze: (input, photos) => analyze(input, photos),
+  scanLabel: (text, photos) => analyze({ mode: "label", text }, photos),
 };
 
 export async function submitFeedback(body: FormData) {

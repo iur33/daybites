@@ -96,9 +96,8 @@ def create_app(
     def account(db, user):
         result = info(db, user)
         if result["account"]:
-            result["account"]["modelProvider"] = (
-                models.current.provider if models else None
-            )
+            result["account"]["modelProvider"] = models.provider
+            result["account"]["voiceProviders"] = models.voice_providers
         return result
 
     from . import catalog, registration
@@ -254,7 +253,7 @@ def create_app(
             state = (
                 apply(db, p, m).state if req.method == "POST" else json.loads(p["data"])
             )
-            result = projection(state, d, p, model_factory)
+            result = projection(state, d, p, model_factory, models.provider)
 
         if m and p["epoch"]:
             publish(store)
@@ -521,7 +520,14 @@ def create_app(
                 }
             return {"proposal": proposal, "meal": form["meal"]}
 
-        if legacy and req.headers.get("x-daybites-provider") == "a6":
+        # Old clients signaled polling with a provider tag. Neither header
+        # chooses the model or changes the configured request destination.
+        if legacy and (
+            "respond-async" in {
+                value.strip().lower() for value in req.headers.get("prefer", "").split(",")
+            }
+            or req.headers.get("x-daybites-provider") == "a6"
+        ):
             pending = [v for v in jobs.values() if not v[1].done()]
             require(
                 len(pending) < 16 and sum(v[0] == owner for v in pending) < 3,

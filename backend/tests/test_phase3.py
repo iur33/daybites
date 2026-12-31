@@ -130,7 +130,7 @@ def test_meter(lab):
         "cached": 25,
         "total": 184,
         "missing": 1,
-        "yuan": (125 * 200 + 25 * 4 + 34 * 800) / 100000000,
+        "yuan": None,
     }
     c.post(f"/turns/{tid}/discard").raise_for_status()
     assert confirm(c, tid).status_code == 409

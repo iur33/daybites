@@ -55,6 +55,7 @@ flowchart TD
 | --- | --- | --- |
 | 注册与管理 | [申请与审批](../backend/daybites/web/registration.py) · [站点管理](../backend/daybites/web/admin.py) | 默认关闭新申请。在服务器初始化管理员，按稳定的账号标识授权。昵称和每日识别额度各自独立 |
 | 主模型与密钥 | [管理接口](../backend/daybites/web/site_model.py) · [凭据与配置](../backend/daybites/infrastructure/site_model.py) | 只有管理员能更改全站配置，保存后不回传密钥。显式服务器配置优先。详见[备份与恢复](../backend/README.md#站点模型配置) |
+| 服务商与语音 | [站点设置](../src/components/settings/SiteModel.tsx) · [服务信息](../src/lib/site-model.ts) · [语音转写](../backend/daybites/web/voice.py) | 后端决定可选服务商和转写服务。网页按站点实际配置显示隐私说明。客户端只能请求异步处理，不能用请求头切换模型 |
 | 对话协议与能力 | [策略开关](../backend/daybites/infrastructure/rollout.py) · [网页连接](../src/app/lab/useTaskActions.ts) | V1 是兼容入口。V2 提供任务、提案和恢复。已有任务保留原策略，网页按服务端返回的能力显示操作 |
 
 自建示例使用 `v2.continuity.portions.evidence.nutrition.routing`，依次启用多轮续接、份量换算、证据核验、营养校验和工具路由。路由依赖多轮与证据模块。如果网页能登录却没有新版能力，先检查启动入口是否传入 `runtime_config`。没有传入时不注册 V2 接口，传入但校验失败时默认把新任务分给 V1。

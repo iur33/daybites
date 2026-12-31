@@ -137,9 +137,7 @@ def meter(db, owner, turn, trace):
 def totals(db, owner, baseline=None):
     row = db.execute(
         """SELECT coalesce(sum(input),0),coalesce(sum(cached),0),coalesce(sum(output),0),
-    coalesce(sum(missing),0), count(*),
-    coalesce(sum(case when stage='voice' then input else 0 end),0),
-    coalesce(sum(case when stage='voice' then output else 0 end),0)
+    coalesce(sum(missing),0), count(*)
     FROM usage WHERE owner=?""",
         (owner,),
     ).fetchone()
@@ -147,10 +145,8 @@ def totals(db, owner, baseline=None):
 
 
 def summarize(row, baseline=None):
-    i, c, o, m, n, vi, vo = row
+    i, c, o, m, n = row
     if baseline is not None:
-        vi += baseline["voice_input"]
-        vo += baseline["voice_output"]
         i += baseline["input"]
         c += baseline["cached"]
         o += baseline["output"]
@@ -163,5 +159,6 @@ def summarize(row, baseline=None):
         "missing": m,
         "requests": n - m,
         "total": i + o,
-        "yuan": ((i - vi - c) * 200 + c * 4 + (o - vo) * 800 + vi * 1600) / 100_000_000,
+        # Keep the legacy field. Usage rows have no model or tariff history.
+        "yuan": None,
     }

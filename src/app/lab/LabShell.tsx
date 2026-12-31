@@ -23,7 +23,7 @@ import { DishLibrary } from "./DishLibrary";
 import { FoodLibrary } from "@/components/settings/FoodLibrary";
 import { GoalEditor } from "./GoalEditor";
 import { SiteModel } from "@/components/settings/SiteModel";
-import type { ModelProvider } from "@/lib/site-model";
+import { servicesFor, type SiteServices } from "@/lib/site-model";
 import { Members } from "@/components/settings/Registration";
 import { Login } from "@/components/settings/Panels";
 import type { Action, Account, JournalApi } from "@/lib/contracts";
@@ -70,8 +70,8 @@ function LedgerCalendar({ api }: { api: JournalApi }) {
   </main>;
 }
 
-function AccountRefresh({ id, update, setProvider }: {
-  setProvider: (value: ModelProvider | null) => void;
+function AccountRefresh({ id, update, setServices }: {
+  setServices: (value: SiteServices) => void;
   id: string;
   update: (quota: Account["quota"]) => void;
 }) {
@@ -90,7 +90,7 @@ function AccountRefresh({ id, update, setProvider }: {
       const valid = user?.id === id && !!user.quota;
       if (valid) {
         update(user.quota);
-        if (user.modelProvider !== undefined) setProvider(user.modelProvider);
+        if (user.modelProvider !== undefined) setServices(servicesFor(user));
       }
       if (manual || valid) {
         setState(!manual ? "idle" : valid ? "done" : "error");
@@ -107,7 +107,7 @@ function AccountRefresh({ id, update, setProvider }: {
       clearInterval(timer);
       window.removeEventListener("focus", auto);
     };
-  }, [id, attempt, update, setProvider]);
+  }, [id, attempt, update, setServices]);
   return <button type="button" className="account-refresh" aria-label="刷新账户用量"
     aria-busy={state === "busy"} disabled={state === "busy"}
     onClick={() => { setState("busy"); setAttempt(n => n + 1); }}>
@@ -188,11 +188,11 @@ function Usage({ quota }: { quota: Account["quota"] }) {
 function Settings({
   tab,
   api,
-  provider,
-  setProvider,
+  services,
+  setServices,
 }: {
-  provider?: ModelProvider | null;
-  setProvider: (value: ModelProvider | null) => void;
+  services: SiteServices;
+  setServices: (value: SiteServices) => void;
   api: JournalApi;
   tab: "library" | "account";
 }) {
@@ -239,7 +239,7 @@ function Settings({
       {tab === "library" ? <h1>食品库</h1> : (
         <div className="spread">
           <h1>我的</h1>
-          {account && !account.local && <AccountRefresh id={account.id} update={setQuota} setProvider={setProvider} />}
+          {account && !account.local && <AccountRefresh id={account.id} update={setQuota} setServices={setServices} />}
         </div>
       )}
       {error && <p role="alert">{error}</p>}
@@ -302,7 +302,7 @@ function Settings({
                   <small>账号名称</small>
                   <h3>{account.name}</h3>
                 </div>
-                <HelpDialog privacy provider={provider === undefined ? account.modelProvider : provider} />
+                <HelpDialog privacy services={services.modelProvider === undefined ? servicesFor(account) : services} />
                 {!account.local && <button type="button" className="logout-link" aria-haspopup="dialog"
                   onClick={() => { resetError(); setLogoutOpen(true); }}>退出登录</button>}
               </div>
@@ -318,7 +318,7 @@ function Settings({
                   </div>
                 </div>
               </Sheet>}
-              {account.capabilities?.members && <SiteModel changed={setProvider} />}
+              {account.capabilities?.members && <SiteModel changed={setServices} />}
               {account.local ? (
                 <p>记录保存在当前站点。</p>
               ) : (
@@ -375,13 +375,13 @@ function SignedIn({ api }: { api: JournalApi }) {
 }
 function Workspace({ hosted, api, account }: { hosted: boolean; api: JournalApi; account?: Account }) {
   const [tab, setTab] = useState<Tab>("home");
-  const [provider, setProvider] = useState(account?.modelProvider);
+  const [services, setServices] = useState(() => servicesFor(account));
   useEffect(() => {
     if (!account || tab === "account") return;
     let active = true;
     async function refreshProvider() {
       const latest = await httpApi.session().catch(() => null);
-      if (active && latest?.id === account?.id) setProvider(latest?.modelProvider);
+      if (active && latest && latest.id === account?.id) setServices(servicesFor(latest));
     }
     window.addEventListener("focus", refreshProvider);
     return () => {
@@ -424,13 +424,13 @@ function Workspace({ hosted, api, account }: { hosted: boolean; api: JournalApi;
   return (
     <div className="lab-shell" data-tab={tab}>
       <div hidden={tab !== "home"}>
-        <Chat api={api} hosted={hosted} active={tab === "home"} provider={provider} canConfigure={account?.capabilities?.members} />
+        <Chat api={api} hosted={hosted} active={tab === "home"} services={services} canConfigure={account?.capabilities?.members} />
       </div>
       {tab === "ledger" && (
         <LedgerCalendar api={api} />
       )}
       {(tab === "library" || tab === "account") && (
-        <Settings api={api} key={tab} tab={tab} provider={provider} setProvider={setProvider} />
+        <Settings api={api} key={tab} tab={tab} services={services} setServices={setServices} />
       )}
       <nav aria-label="主导航" className="lab-nav">
         {tabs.map(([key, label, Icon]) => (

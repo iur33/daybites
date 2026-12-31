@@ -12,6 +12,16 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 from ..model import ENDPOINTS, ChatModel, Provider
 
+WEB_PROVIDERS: tuple[Provider, ...] = ("openai", "deepseek")
+# Older servers only read DAYBITES_PY_KEY. Keep that name exclusive to its
+# original destination, including when a deployment rolls back.
+PROVIDER_KEYS: dict[Provider, str] = {
+    "openai": "DAYBITES_OPENAI_API_KEY",
+    "deepseek": "DAYBITES_DEEPSEEK_API_KEY",
+    "paratera": "DAYBITES_PY_KEY",
+}
+LOG = logging.getLogger(__name__)
+
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
@@ -31,6 +41,46 @@ class Settings(BaseModel):
 
 class Update(Settings):
     apiKey: SecretStr = Field(min_length=1, max_length=1024)
+
+    @classmethod
+    def from_environment(cls, *, legacy_site=False):
+        provider = os.getenv("DAYBITES_PY_PROVIDER")
+        # Only the old web server switch represented a specific vendor. An
+        # invalid or empty selector must never send a key to a fallback host.
+        if (
+            legacy_site
+            and provider is None
+            and PROVIDER_KEYS["paratera"] in os.environ
+            and all(PROVIDER_KEYS[name] not in os.environ for name in WEB_PROVIDERS)
+        ):
+            provider = "paratera"
+            LOG.warning(
+                "Legacy DAYBITES_PY_LIVE=1 selects Paratera. Set "
+                "DAYBITES_PY_PROVIDER=paratera explicitly to retain this route."
+            )
+        try:
+            return cls(
+                provider=provider,
+                model=os.environ["DAYBITES_PY_MODEL"],
+                apiKey=os.environ[PROVIDER_KEYS[provider]],
+            )
+        except (KeyError, ValueError):
+            raise ValueError(
+                "Check DAYBITES_PY_PROVIDER, DAYBITES_PY_MODEL and the selected provider's API key."
+            ) from None
+
+    def chat_model(self):
+        return ChatModel(self.model, self.apiKey, provider=self.provider)
+
+    @property
+    def voice_providers(self):
+        if self.provider != "paratera":
+            return []
+        if os.getenv("DAYBITES_TENCENT_SECRET_ID") and os.getenv(
+            "DAYBITES_TENCENT_SECRET_KEY"
+        ):
+            return ["tencent", "glm"]
+        return ["glm"]
 
     @field_validator("apiKey")
     @classmethod
@@ -74,16 +124,13 @@ class SiteModel:
             self.source = "environment"
             if live == "1":
                 try:
-                    self.current = Update(
-                        provider="paratera",
-                        model=os.environ["DAYBITES_PY_MODEL"],
-                        apiKey=os.environ["DAYBITES_PY_KEY"],
-                    )
-                except (KeyError, ValueError):
+                    self.current = Update.from_environment(legacy_site=True)
+                except ValueError as error:
                     self.invalid_environment = True
-                    logging.getLogger(__name__).warning(
-                        "Model disabled. Check DAYBITES_PY_MODEL and DAYBITES_PY_KEY."
-                    )
+                    LOG.warning("Model disabled. %s", error)
+            elif live != "0":
+                self.invalid_environment = True
+                LOG.warning("Model disabled. DAYBITES_PY_LIVE must be 0 or 1.")
             return
         with store.connection() as db:
             row = db.execute(
@@ -105,7 +152,7 @@ class SiteModel:
                 TypeError,
                 KeyError,
             ):
-                logging.getLogger(__name__).warning(
+                LOG.warning(
                     "Saved site model unavailable. Restore the server key or save a new configuration."
                 )
 
@@ -127,10 +174,27 @@ class SiteModel:
             (json.dumps(record),),
         )
 
+    @property
+    def available_providers(self):
+        # An existing encrypted site can keep editing its original provider.
+        if self.current and self.current.provider not in WEB_PROVIDERS:
+            return (*WEB_PROVIDERS, self.current.provider)
+        return WEB_PROVIDERS
+
+    @property
+    def provider(self):
+        return self.current.provider if self.current else None
+
+    @property
+    def voice_providers(self):
+        return self.current.voice_providers if self.current else []
+
     def status(self):
         return {
             "source": self.source,
-            "provider": self.current.provider if self.current else None,
+            "provider": self.provider,
+            "availableProviders": list(self.available_providers),
+            "voiceProviders": self.voice_providers,
             **({"invalidEnvironment": True} if self.invalid_environment else {}),
             "model": self.current.model if self.current else "",
             "enabled": bool(self),
@@ -143,4 +207,4 @@ class SiteModel:
         value = self.current
         if value is None:
             raise ValueError("no model configured")
-        return ChatModel(value.model, value.apiKey, provider=value.provider)
+        return value.chat_model()

@@ -59,7 +59,7 @@ export function RecordForm({ view, initialMeal, amend, api, run, save, settle, c
     reset();
     const { meal: chosen, proposal, roles = [] } = await api.analyze({
       day, meal, mode, text, ...(thread.length ? { conversation: thread, ...restrictions } : {}),
-    }, photos, view.analysisProvider);
+    }, photos);
     switch (proposal.kind) {
       case "answer":
       case "clarify": {

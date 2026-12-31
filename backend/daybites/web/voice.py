@@ -57,13 +57,12 @@ _exhausted_month = None
 
 async def transcribe(audio, settings):
     global _exhausted_month
-    require(
-        settings and settings.provider == "paratera", "本站模型暂不支持语音转写", 503
-    )
+    providers = settings.voice_providers if settings else []
+    require(providers, "本站模型暂不支持语音转写", 503)
     secret_id = os.getenv("DAYBITES_TENCENT_SECRET_ID")
     secret_key = os.getenv("DAYBITES_TENCENT_SECRET_KEY")
     month = today()[:7]
-    if secret_id and secret_key and _exhausted_month != month:
+    if "tencent" in providers and _exhausted_month != month:
         text = await tencent_asr.recognize(audio, secret_id, secret_key)
         if text is not None:
             return {"text": text, "provider": "tencent"}

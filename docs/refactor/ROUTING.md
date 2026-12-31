@@ -44,7 +44,7 @@ backend/.venv/bin/python evals/daybites/acceptance.py \
 backend/.venv/bin/python evals/verify.py --browsers chromium webkit
 ```
 
-[口语样例](../../backend/tests/routing_cases.json) 和[接口测试](../../backend/tests/test_routing.py)检查目标行、份量、未授权操作和确认前后状态。[网页路由测试](../../tests/turn-routing.test.ts)检查版本切换和快捷操作。[浏览器测试](../../tests/runtime.spec.ts)覆盖刷新、插问、取消、改口、确认和断线重连。固定响应只检验应用行为。单独给验收脚本加 `--provider` 才会调用已配置的真实模型，可能产生费用。建议使用合成输入，比较同一初始账本下的多次结果。
+[口语样例](../../backend/tests/routing_cases.json) 和[接口测试](../../backend/tests/test_routing.py)检查目标行、份量、未授权操作和确认前后状态。[网页路由测试](../../tests/turn-routing.test.ts)检查版本切换和快捷操作。[浏览器测试](../../tests/runtime.spec.ts)覆盖刷新、插问、取消、改口、确认和断线重连。固定响应只检验应用行为。只有[显式配置服务商、模型和密钥](../../backend/README.md#从服务器配置)并给验收脚本加 `--provider` 才会调用真实模型，可能产生费用。建议使用合成输入，比较同一初始账本下的多次结果。
 
 [观测脚本](../../evals/daybites/observe.py) 在数据库主机只读汇总未过期任务。运行 `python evals/daybites/observe.py <数据库路径>` 后，按 `byPolicy` 查看策略。可从下表定位问题。
 

@@ -1,7 +1,7 @@
-import type { ModelProvider } from "./site-model";
+import type { SiteServices } from "./site-model";
 import type { MonthView } from "./calendar";
 import type { relevantProducts } from "./food-lookup";
-import type { AnalysisProvider, Entry, LedgerView, Meal, Mutation, Product, ProductDraft, Proposal } from "./journal";
+import type { Entry, LedgerView, Meal, Mutation, Product, ProductDraft, Proposal } from "./journal";
 import type { OfficialLookup } from "./food-library";
 
 type TokenSummary = { total: number; missing: number };
@@ -10,7 +10,7 @@ export type AccountCapabilities = {
   dataset?: boolean;
   siteUsage?: boolean;
 };
-export type Account = { id: string; name: string; local: boolean; modelProvider?: ModelProvider | null; capabilities?: AccountCapabilities; quota?: {tokens?: {
+export type Account = SiteServices & { id: string; name: string; local: boolean; capabilities?: AccountCapabilities; quota?: {tokens?: {
   since: string | null;
   self: TokenSummary;
   site?: TokenSummary & { requests: number; since: string | null };
@@ -54,6 +54,6 @@ export interface JournalApi {
   read(day: string, fresh?: boolean): Promise<LedgerView>;
   invalidate?(days: string[]): void;
   write(day: string, mutation: Mutation): Promise<LedgerView>;
-  analyze(input: AnalysisRequest, photos: Photos, provider?: AnalysisProvider): Promise<AnalysisResponse>;
-  scanLabel(text: string, photos: Photos, provider?: AnalysisProvider): Promise<ProductDraft>;
+  analyze(input: AnalysisRequest, photos: Photos): Promise<AnalysisResponse>;
+  scanLabel(text: string, photos: Photos): Promise<ProductDraft>;
 }

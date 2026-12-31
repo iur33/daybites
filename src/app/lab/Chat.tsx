@@ -29,7 +29,7 @@ import { planTurn, routeEvent } from "@/client/turn-routing";
 import { requestId } from "@/client/request-id";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown, X, Search, LoaderCircle } from "lucide-react";
-import { providerNames, type ModelProvider } from "@/lib/site-model";
+import { providerLabel, voiceLabels, type SiteServices } from "@/lib/site-model";
 import type { JournalApi } from "@/lib/contracts";
 import { compressImage } from "@/client/photos";
 import {
@@ -65,15 +65,17 @@ export default function Chat({
   api,
   active,
   hosted,
-  provider,
+  services,
   canConfigure,
 }: {
-  provider?: ModelProvider | null;
+  services: SiteServices;
   canConfigure?: boolean;
   api: JournalApi;
   active: boolean;
   hosted: boolean;
 }) {
+  const { modelProvider: provider } = services;
+  const voice = voiceLabels(services);
   const today = useLocalDay();
   const [review, setReview] = useState<{ warning: DuplicateWarning; command: string; day: string }>();
   const [openDay, setOpenDay] = useState("");
@@ -1346,16 +1348,16 @@ export default function Chat({
           }}
           onRemove={photo=>{URL.revokeObjectURL(photo.url);setPhotos(all=>all.filter(p=>p!==photo))}}
           text={text} setText={setText} submitText={submitText} setError={setError}
-          voicing={voicing} setVoicing={setVoicing} voiceEnabled={active && !!view && !queuedCount && (provider === "paratera" || provider === undefined)}
-          voiceHint={provider === "paratera" || provider === undefined ? undefined : "本站未启用语音输入，请使用文字或照片"}
+          voicing={voicing} setVoicing={setVoicing} voiceEnabled={active && !!view && !queuedCount && voice.length > 0}
+          voiceHint={voice.length ? undefined : "本站未启用语音输入，请使用文字或照片"}
           focused={focused} setFocused={setFocused} closeDetails={()=>setOpenDay("")}
           busy={!!busy} compressing={compressing} inFlight={!!inFlight}
           hasDraft={!!draft.length} editing={!!edit||!!tasks.activeEdit} hasRecords={!!recorded(view).length}/>
         <small>
-          {voicing ? "最长 60 秒 · 由腾讯云或并行智算云转写"
+          {voicing ? "最长 60 秒 · 由 " + voice.join(" 或 ") + " 转写"
             : photos.length && hosted ? "照片随当天对话保留 24 小时，发送后可点开查看"
             : provider === null ? "本站暂未启用模型识别"
-            : `图文与相关记录由${provider ? " " + providerNames[provider] + " " : "本站所选模型"}分析`}
+            : `图文与相关记录由 ${providerLabel(provider)} 分析`}
         </small>
       </fieldset>
     </div>

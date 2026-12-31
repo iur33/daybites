@@ -6,7 +6,7 @@
 
 ## 可以从这里开始
 
-下面的任务可以直接提交一个小型 PR（合并请求），无需先创建 Issue。开始前先看[进行中的 PR](https://github.com/iur33/daybites/pulls)。在 PR 中提到任务标题，方便别人搜索。合并时更新或移除对应条目。环境准备见[贡献指南](CONTRIBUTING.md#怎样验证改动)。
+先看[开放认领的任务](https://github.com/iur33/daybites/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22+no%3Aassignee)和[进行中的 PR](https://github.com/iur33/daybites/pulls)，避免重复。下面的小任务也可以直接提交 PR（合并请求），写明任务标题或已有 Issue 编号。环境准备见[贡献指南](CONTRIBUTING.md#怎样验证改动)。
 
 | 任务 | 适合谁 | 最少需要 |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | [测试跨年补记里的分数](#测试跨年补记里的分数) | 初次贡献、前端 | Node.js 和网页依赖 |
 | [用口语区分更正与试算](#用口语区分更正与试算) | 对话设计、后端测试 | Python 和后端依赖 |
 | [给拆餐补一组正反例](#给拆餐补一组正反例) | 营养、算法、后端 | Python 和后端依赖 |
-| [让模型表单的错误能定位到字段](#让模型表单的错误能定位到字段) | 前端、无障碍 | 前后端依赖和浏览器 |
+| [让模型表单的错误能定位到字段](#让模型表单的错误能定位到字段) · [#6](https://github.com/iur33/daybites/issues/6) | 前端、无障碍 | 前后端依赖和浏览器 |
 
 ### 补一段 Windows 离线回放说明
 

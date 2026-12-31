@@ -400,11 +400,11 @@ test("从历史日期删除后保留日历和选定日期，同步更新热量",
   await expect(page.locator(".history-empty")).toBeVisible();
 });
 
-test("手机只查不记，A6 长请求仅上传一次，带上文跟进能回看来源", async ({ page }) => {
+test("手机只查不记，长请求仅上传一次，带上文跟进能回看来源", async ({ page }) => {
   await page.route("**/api/ledger?*", async route => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
-    await route.fulfill({ response, json: { ...await response.json(), analysisEnabled: true, analysisProvider: "a6" } });
+    await route.fulfill({ response, json: { ...await response.json(), analysisEnabled: true, analysisProvider: "deepseek" } });
   });
   await login(page, 12);
   const research = { comparison: "两个规格不同，采用小包装。", sources: [
@@ -418,7 +418,8 @@ test("手机只查不记，A6 长请求仅上传一次，带上文跟进能回�
       if (++polls === 1) return route.abort();
       return route.fulfill({ json: { meal: "lunch", proposal: { kind: "answer", text: "每片约40千卡。", research } } });
     }
-    expect(route.request().headers()["x-daybites-provider"]).toBe("a6");
+    expect(route.request().headers().prefer).toBe("respond-async");
+    expect(route.request().headers()["x-daybites-provider"]).toBeUndefined();
     const data = route.request().postDataBuffer()!.toString("utf8");
     if (++turns === 1) {
       expect(data).toContain("只查不记");
@@ -432,7 +433,7 @@ test("手机只查不记，A6 长请求仅上传一次，带上文跟进能回�
     await route.fulfill({ json: { meal: "lunch", proposal: { kind: "save", status: "recorded", changes: [{ entryId: null, food }] } } });
   });
   await button(page, "记录午餐").click();
-  await expect(sheet(page)).toContainText("第三方中转服务 A6");
+  await expect(sheet(page)).toContainText("DeepSeek");
   await page.getByLabel("记录内容").fill("测试牌饼干");
   await button(page, "只查不记").click();
   await button(page, "查询").click();
@@ -457,13 +458,14 @@ test("食品库添加食品可上传标签、补说明、失败重试、核对�
   await page.route("**/api/ledger?*", async route => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
-    await route.fulfill({ response, json: { ...await response.json(), analysisEnabled: true, analysisProvider: "a6" } });
+    await route.fulfill({ response, json: { ...await response.json(), analysisEnabled: true, analysisProvider: "deepseek" } });
   });
   await login(page, 13);
   const read = async () => (await page.request.get("/api/ledger")).json();
   let attempts = 0;
   await page.route("**/api/analyze", async route => {
-    expect(route.request().headers()["x-daybites-provider"]).toBe("a6");
+    expect(route.request().headers().prefer).toBe("respond-async");
+    expect(route.request().headers()["x-daybites-provider"]).toBeUndefined();
     const body = route.request().postDataBuffer()!.toString("utf8");
     expect(body).toContain('name="mode"\r\n\r\nlabel');
     expect(body).not.toContain('name="meal"');
@@ -484,7 +486,7 @@ test("食品库添加食品可上传标签、补说明、失败重试、核对�
   await panel.getByLabel("热量").fill("12");
   const upload = panel.getByLabel("上传营养表照片");
   await upload.setInputFiles(["public/icon-512.png", "public/icon-180.png"]);
-  await expect(panel).toContainText("第三方中转服务 A6");
+  await expect(panel).toContainText("DeepSeek");
   await expect(panel.getByAltText("所选照片预览")).toHaveCount(2);
   await button(page, "移除图片 1").click();
   await expect(panel.getByAltText("所选照片预览")).toHaveCount(1);
@@ -599,6 +601,21 @@ test("聊天反馈打开表单，网关中断时复用同一反馈编号，不�
   await expect(input).toHaveValue("");
 });
 
+test("注册选项晚到时，已显示的登录按钮保持原位", async ({ page }) => {
+  const registration = Promise.withResolvers<void>();
+  await page.route("**/api/registration", async route => {
+    await registration.promise;
+    await route.continue();
+  });
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  const login = button(page, "进入食迹");
+  await expect(login).toBeVisible();
+  const before = await login.boundingBox();
+  registration.resolve();
+  await expect(page.getByRole("link", { name: "申请使用食迹官方版" })).toBeVisible();
+  expect(await login.boundingBox()).toEqual(before);
+});
+
 test("关闭申请时展示独立站点说明，策略请求失败可以重试", async ({ page }) => {
   await page.route("**/api/registration", route => route.fulfill({ status: 503 }), { times: 1 });
   await page.goto("/?apply=1");
@@ -629,7 +646,9 @@ test("管理员自建模型配置、跨服务商换密钥防护、隐私提示�
     await configure.click();
     await expect(key).toHaveAttribute("type", "password");
     await expect(key).toBeDisabled();
-    await service.selectOption("paratera");
+    await expect(service).toHaveValue("");
+    await expect(service.locator("option")).toHaveText(["请选择服务商", "OpenAI", "DeepSeek"]);
+    await service.selectOption("deepseek");
     await key.fill(secret);
     await service.selectOption("openai");
     await expect(key).toHaveValue("");
@@ -665,10 +684,48 @@ test("管理员自建模型配置、跨服务商换密钥防护、隐私提示�
   }
 });
 
+test("原有站点保留旧模型选项，隐私说明只展示实际启用的语音服务", async ({ page }) => {
+  await login(page, 18);
+  let voiceProviders: string[] | undefined = ["glm"];
+  await page.route("**/api/session", async route => {
+    const response = await route.fetch();
+    const { account } = await response.json();
+    await route.fulfill({ response, json: { account: { ...account, modelProvider: "paratera", voiceProviders } } });
+  });
+  await page.route("**/api/site-model", route => route.fulfill({
+    json: {
+      source: "saved", provider: "paratera", model: "existing", enabled: true,
+      availableProviders: ["openai", "deepseek", "paratera"], voiceProviders,
+    },
+  }));
+  await page.goto("/lab#account");
+  await button(page, "配置我的模型").click();
+  const options = page.getByRole("combobox", { name: "服务商" });
+  await expect(options).toHaveValue("paratera");
+  await expect(options.locator("option")).toHaveCount(4);
+  await expect(page.getByLabel("API Key", { exact: true })).toHaveValue("");
+  await button(page, "关闭").click();
+  await button(page, "隐私协议").click();
+  await expect(sheet(page)).toContainText("并行智算云 GLM");
+  await expect(sheet(page)).not.toContainText("腾讯云");
+
+  voiceProviders = ["tencent", "glm"];
+  await page.reload();
+  await button(page, "隐私协议").click();
+  await expect(sheet(page)).toContainText("交给 腾讯云一句话识别 转写");
+  await expect(sheet(page)).toContainText("当月额度用完后改由 并行智算云 GLM");
+
+  voiceProviders = undefined;
+  await page.reload();
+  await button(page, "隐私协议").click();
+  await expect(sheet(page)).toContainText("腾讯云一句话识别 或 并行智算云 GLM");
+  await expect(sheet(page)).not.toContainText("首选服务");
+});
+
 test("服务器环境已指定模型时，设置页只读", async ({ page }) => {
   await login(page, 18);
   await page.route("**/api/site-model", route => route.fulfill({
-    json: { source: "environment", provider: "paratera", model: "locked", enabled: true },
+    json: { source: "environment", provider: "deepseek", model: "locked", enabled: true },
   }));
   await page.goto("/lab#account");
   await button(page, "配置我的模型").click();

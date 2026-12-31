@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { CheckCircle2, ScanLine } from "lucide-react";
 import type { JournalApi, Photos } from "@/lib/contracts";
-import type { AnalysisProvider, ProductDraft } from "@/lib/journal";
+import type { ProductDraft } from "@/lib/journal";
+import { providerLabel, type ModelProvider } from "@/lib/site-model";
 import { LedgerError } from "@/lib/errors";
 import { PhotoPicker } from "../record/PhotoPicker";
 
 export type ImportOptions = {
-  provider?: AnalysisProvider;
+  provider?: ModelProvider;
   scanLabel?: JournalApi["scanLabel"];
   run: (operation: () => Promise<void>) => void;
   resetError: () => void;
@@ -26,7 +27,7 @@ export function LabelImport({ scanLabel, run, resetError, fill, provider }: Impo
     setError("");
     setStatus("reading");
     try {
-      fill(await scanLabel(note.trim(), photos, provider));
+      fill(await scanLabel(note.trim(), photos));
       setStatus("filled");
     } catch (err) {
       setStatus("ready");
@@ -43,7 +44,7 @@ export function LabelImport({ scanLabel, run, resetError, fill, provider }: Impo
       </div> : <>
         <input aria-label="营养表补充说明" placeholder="选填，如一袋 120 克，共 6 块" maxLength={500}
           value={note} onChange={e => setNote(e.target.value)} />
-        <p className="hint">仅识别同一款食品。照片和补充说明将交给{provider === "a6" ? "第三方中转服务 A6（GPT-6.2 Sol）" : " OpenAI "}识别，照片不会存入食品库。</p>
+        <p className="hint">仅识别同一款食品。照片和补充说明将交给 {providerLabel(provider)} 识别，照片不会存入食品库。</p>
         <button type="button" className="primary compact" onClick={read} disabled={status === "reading"}>
           <ScanLine size={18} />{status === "reading" ? "正在识别…" : "识别并填入"}
         </button>

@@ -82,11 +82,11 @@ class Replay:
             raise ModelError("unused response")
 
 
-Provider = Literal["paratera", "openai", "deepseek"]
+Provider = Literal["openai", "deepseek", "paratera"]
 ENDPOINTS = {
-    "paratera": "https://llmapi.paratera.com/v1/chat/completions",
     "openai": "https://api.openai.com/v1/chat/completions",
     "deepseek": "https://api.deepseek.com/chat/completions",
+    "paratera": "https://llmapi.paratera.com/v1/chat/completions",
 }
 
 
@@ -99,9 +99,9 @@ class ChatModel:
         key: SecretStr,
         transport: httpx.AsyncBaseTransport | None = None,
         *,
-        provider: Provider = "paratera",
+        provider: Provider,
     ):
-        if not model or not key.get_secret_value():
+        if provider not in ENDPOINTS or not model or not key.get_secret_value():
             raise ValueError("missing model configuration")
         self.model = model
         self.key = key
@@ -148,7 +148,3 @@ class ChatModel:
                 json.JSONDecodeError,
             ):
                 raise ModelError("model request failed") from None
-
-
-# Existing command-line tools and replay fixtures use the original provider.
-Paratera = ChatModel

@@ -39,12 +39,12 @@ def apply(db, user, command, *, strict=False):
     return Mutation(state, changed, True)
 
 
-def projection(state, day, user, enabled):
+def projection(state, day, user, enabled, provider):
     return {
         **view(state, day),
         "undoToken": None,
         "analysisEnabled": bool(enabled),
-        "analysisProvider": "a6",
+        **({"analysisProvider": provider} if enabled and provider else {}),
         "shareWording": bool(user["wording"]),
         **({"contributionEpoch": user["epoch"]} if user["epoch"] else {}),
     }

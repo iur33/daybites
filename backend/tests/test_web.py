@@ -300,8 +300,8 @@ def test_import_and_progress(web):
     assert quota["used"] == 3 and quota["tokens"]["self"]["total"] == 150
 
 
-def test_feedback_release_and_poll(web):
-    c, a, q, store = web
+def test_feedback_and_release(web):
+    c, _, _, store = web
     c.post(
         "/api/feedback", data={"id": uid(), "text": "测试"}, files=[photo()]
     ).raise_for_status()
@@ -323,12 +323,22 @@ def test_feedback_release_and_poll(web):
     (path / (sha + ".apk")).write_bytes(data)
     assert c.get("/api/android?download=latest").content == data
     assert c.get("/api/android?download=stale").status_code == 409
+
+
+@pytest.mark.parametrize("headers", [
+    {"Prefer": "respond-async"},
+    {"Prefer": "wait=10, respond-async"},
+    {"x-daybites-provider": "a6"},
+])
+def test_analysis_polling_is_independent_of_provider(web, headers):
+    c, a, q, _ = web
     q.append([answer()])
     res = c.post(
         "/api/analyze",
-        headers={"x-daybites-provider": "a6"},
+        headers=headers,
         data=form(meal="lunch", mode="record"),
     )
+    assert res.status_code == 202
     h = {"x-daybites-job": res.json()["jobId"]}
     assert a.get("/api/analyze", headers=h).status_code == 404
     for _ in range(20):

@@ -10,7 +10,7 @@ from pydantic import SecretStr
 from daybites.api import app
 from daybites.context import history
 from daybites.harness import Harness, Policy
-from daybites.model import ModelError, Paratera, Replay
+from daybites.model import ChatModel, ModelError, Replay
 from daybites.schema import Request, Snapshot, Turn
 
 GOLD = json.loads(Path(__file__).with_name("golden.json").read_text())
@@ -178,11 +178,11 @@ def test_validation_and_errors():
         assert "zzz" not in res.text
 
 
-def test_paratera_mock_roundtrip():
+def test_chat_model_mock_roundtrip():
     requests = []
 
     def handler(request):
-        assert request.url.host == "llmapi.paratera.com"
+        assert request.url.host == "api.deepseek.com"
         body = json.loads(request.content)
         requests.append(body)
         sent = [
@@ -198,7 +198,9 @@ def test_paratera_mock_roundtrip():
             },
         )
 
-    adapter = Paratera("mock", SecretStr("fixture"), httpx.MockTransport(handler))
+    adapter = ChatModel(
+        "mock", SecretStr("fixture"), httpx.MockTransport(handler), provider="deepseek"
+    )
     result = asyncio.run(
         Harness(adapter).run(Request(**BASE), Snapshot(**GOLD[0]["snapshot"]))
     )
@@ -270,7 +272,9 @@ def test_mock_cannot_redirect():
     def redirect(req):
         return httpx.Response(302, headers={"Location": "https://example.invalid"})
 
-    adapter = Paratera("mock", SecretStr("fixture"), httpx.MockTransport(redirect))
+    adapter = ChatModel(
+        "mock", SecretStr("fixture"), httpx.MockTransport(redirect), provider="openai"
+    )
     with pytest.raises(ModelError, match="model request failed"):
         asyncio.run(Harness(adapter).run(Request(**BASE), Snapshot()))
 

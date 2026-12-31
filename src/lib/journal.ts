@@ -1,5 +1,6 @@
 import { estimateSettingsSchema, type EstimateSettings } from "./estimate-settings";
 import { z } from "zod";
+import type { ModelProvider } from "./site-model";
 
 export const nutritionFields = [
   { key: "kcal", label: "热量", unit: "kcal" },
@@ -139,13 +140,12 @@ export type MealStatus = { day: string; meal: Meal };
 export const measureSchema=z.object({name:foodName,scoops:quantity,grams:quantity});
 export type Measure=z.infer<typeof measureSchema>;
 export type Ledger = { measures?:Measure[]; dishes?:import("./dishes").DishView[]; habits?:string[]; estimateSettings?: EstimateSettings; entries: Entry[]; skipped: MealStatus[]; goals: DailyGoals; products?: Product[]; suggestions?: Product[] };
-export type AnalysisProvider = "openai" | "a6";
 export type DayMetrics = {
   count: number;
   totals: Required<Nutrition>;
   missing: Record<keyof Nutrition, number>;
 };
-export type LedgerView = Ledger & { metrics?: DayMetrics; contributionEpoch?: string; shareWording?: boolean; day: string; undoToken: string | null; analysisEnabled: boolean; analysisProvider?: AnalysisProvider };
+export type LedgerView = Ledger & { metrics?: DayMetrics; contributionEpoch?: string; shareWording?: boolean; day: string; undoToken: string | null; analysisEnabled: boolean; analysisProvider?: ModelProvider };
 
 const mutationBase = z.object({ requestId: z.uuid() });
 const entryIdSchema = z.uuid();

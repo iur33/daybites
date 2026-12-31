@@ -9,7 +9,7 @@ import { NutritionFields } from "../record/FoodEditor";
 export function Login({ login, error, busy }: { login: (code: string) => void; error: string; busy: boolean }) {
   return <main className="center"><div className="login stack">
     <Brand />
-    <img src="/art/walk.svg" alt="" width="190" />
+    <img src="/art/walk.svg" alt="" width="190" height="138" />
     <h1>打开你的饮食账本</h1>
     <form className="stack" onSubmit={event => { event.preventDefault(); login(String(new FormData(event.currentTarget).get("code"))); }}>
       <label>登录码或邀请码<input required name="code" type="password" placeholder="输入本站登录码或邀请码" autoComplete="current-password" maxLength={128} /></label>
