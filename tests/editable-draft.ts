@@ -979,6 +979,20 @@ test("草稿操作 · 顶部收起、键盘切换、连续加减与精确输入"
   await box.tap();
   await expect(nav).toBeHidden();
   await expect(page.locator(".composer")).toHaveClass(/expanded/);
+  // Simulate a home indicator and a standalone keyboard that resizes both viewports.
+  await page.locator(".lab-shell").evaluate(el => (el as HTMLElement).style.setProperty("--bar-gap", "34px"));
+  await expect(page.locator(".bite")).toHaveCSS("padding-bottom", "34px");
+  await page.setViewportSize({width: 320, height: 410});
+  await expect(page.locator(".bite")).toHaveCSS("padding-bottom", "6px");
+  const bounds = await page.locator(".composer").boundingBox();
+  expect(bounds!.height).toBeLessThanOrEqual(81);
+  expect(410 - bounds!.y - bounds!.height).toBeCloseTo(6, 0);
+  await page.setViewportSize({width: 320, height: 760});
+  await expect(page.locator(".bite")).toHaveCSS("padding-bottom", "34px");
+  await box.blur();
+  await expect(nav).toHaveCSS("bottom", "34px");
+  await page.locator(".lab-shell").evaluate(el => (el as HTMLElement).style.removeProperty("--bar-gap"));
+  await box.tap();
   await box.fill("午餐双椒鸡捞面");
   await by(page,"发送").tap();
   await expect(confirm(page)).toBeEnabled();

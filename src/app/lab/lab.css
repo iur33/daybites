@@ -140,7 +140,7 @@
 .bite .composer:focus-within { border-color: #cdc6b1; }
 .bite .composer.expanded {
   margin-inline: 0;
-  padding: 9px 12px 46px;
+  padding: 5px 12px 44px;
   border-radius: 22px;
 }
 .bite .composer:not(.expanded):has(.send:not([hidden])) { padding-right: 91px; }
@@ -292,11 +292,11 @@ body:has(.lab-shell[data-tab="home"]) {
   width: 100%;
   padding-block: 10px;
 }
-/* Focus also covers physical keyboards, where the visual viewport doesn't resize. */
-.lab-shell[data-tab="home"] .bite:is(.keyboard, :focus-within:has(.composer textarea:focus, .ticket input:focus)) {
-  padding-bottom: max(8px, env(safe-area-inset-bottom));
+/* Only a hardware keyboard leaves the home indicator below the editor. */
+.lab-shell[data-tab="home"] .bite:not(.keyboard):has(.composer textarea:focus, .ticket input:focus) {
+  padding-bottom: var(--bar-gap);
 }
-.lab-shell[data-tab="home"] .bite.keyboard { padding-bottom: 8px; }
+.lab-shell[data-tab="home"] .bite.keyboard { padding-bottom: 6px; }
 .lab-shell[data-tab="home"]:has(.bite.keyboard, .bite textarea:focus, .bite .ticket input:focus) .lab-nav {
   display: none;
 }
