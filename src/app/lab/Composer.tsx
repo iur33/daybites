@@ -69,15 +69,6 @@ export function Composer({
             rows={1}
             aria-label="记餐输入框"
             aria-describedby="input-disclosure"
-            onPointerDown={e => {
-              const input = e.currentTarget;
-              if (e.pointerType !== "touch" || document.activeElement === input ||
-                  !CSS.supports("-webkit-touch-callout", "none")) return;
-              // Keep iOS from auto-centering the caret by scrolling the whole page.
-              input.style.opacity = "0";
-              input.focus({ preventScroll: true });
-              requestAnimationFrame(() => { input.style.opacity = ""; });
-            }}
             onFocus={() => {
               closeDetails();
               setFocused(true);

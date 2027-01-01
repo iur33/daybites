@@ -39,12 +39,9 @@
   transform: translateX(-50%);
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  width: min(86%, 440px);
+  width: min(92%, 460px);
   height: 46px;
   place-items: center;
-}
-.lab-shell:not([data-tab="home"]) .lab-nav {
-  width: min(92%, 460px);
   border: 1px solid var(--line);
   background: #fffef9f5;
   box-shadow: 0 3px 14px #40361112;
@@ -79,8 +76,8 @@
 @media (prefers-reduced-motion: reduce) {
   .lab-nav a { transition: none; }
 }
-.lab-nav a:first-child[aria-current] svg {
-  fill: currentColor;
+.lab-nav a[aria-current] svg {
+  stroke-width: 2.6;
 }
 .lab-nav a:focus-visible {
   outline: 2px solid #1467c4;

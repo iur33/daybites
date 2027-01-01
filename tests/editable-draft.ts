@@ -947,10 +947,34 @@ test("跨日待发送 · 图文在本机保留，点击发送后日期仍需选�
 });
 
 test("草稿操作 · 顶部收起、键盘切换、连续加减与精确输入", async ({ page }) => {
+  // Exercise the iOS touch path even in desktop WebKit. Hiding or moving the
+  // field on pointerdown can make the release land outside the editor.
+  await page.addInitScript(() => {
+    const supports = CSS.supports.bind(CSS);
+    CSS.supports = (property: string, value?: string) => property === "-webkit-touch-callout"
+      ? true : value === undefined ? supports(property) : supports(property, value);
+    document.addEventListener("pointerdown", e => {
+      if (e.pointerType === "touch" && e.target instanceof HTMLTextAreaElement &&
+          e.target.closest(".composer") && getComputedStyle(e.target).opacity === "0")
+        e.target.dataset.hiddenDuringTap = "true";
+    });
+  });
   await begin(page, 44, 320);
   const nav = page.getByRole("navigation", { name: "主导航" });
   const box = input(page), stream = page.locator(".stream");
   await expect(nav.getByRole("link")).toHaveCount(4);
+  const layout = () => nav.evaluate(el => ({
+    background: getComputedStyle(el).backgroundColor,
+    positions: [...el.querySelectorAll("a")].map(a => a.getBoundingClientRect().x),
+  }));
+  const initial = await layout();
+  for (const name of ["我的", "食品库", "账本", "主页"]) {
+    const link = nav.getByRole("link", { name, exact: true });
+    await link.tap();
+    await expect(link).toHaveAttribute("aria-current", "page");
+    await expect(nav.locator("[aria-current]")).toHaveCount(1);
+    expect.soft(await layout()).toEqual(initial);
+  }
   await expect(by(page,"发送")).toBeHidden();
   await box.tap();
   await expect(nav).toBeHidden();
@@ -979,7 +1003,19 @@ test("草稿操作 · 顶部收起、键盘切换、连续加减与精确输入"
   await expect(plus).toBeHidden();
   await expect(confirm(page)).toBeHidden();
   expect((await ticket(page).boundingBox())!.height).toBeLessThan(57);
+  for (const word of ["再", "次", "输入"]) {
+    const previous = await box.inputValue();
+    await box.tap();
+    await expect(box).toBeFocused();
+    await expect(box).not.toHaveAttribute("data-hidden-during-tap", "true");
+    await page.keyboard.press("End");
+    await page.keyboard.insertText(word);
+    await expect(box).toHaveValue(previous + word);
+    await stream.tap({ position: {x: 4, y: 5} });
+    await expect(nav).toBeVisible();
+  }
   await box.tap();
+  await expect(box).toBeFocused();
   await box.fill("还在输入");
   await expect(nav).toBeHidden();
   await box.blur();
