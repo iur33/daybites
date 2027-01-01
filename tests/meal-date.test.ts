@@ -12,6 +12,12 @@ test("补记按设备日期跨年、闰日和上周", () => {
   assert.equal(mealDate("2025-11-02","2026-12-16").day,"2025-11-02");
   assert.equal(inferMeal(mealDate("昨晚7点吃鸡腿").text,[],7),"dinner");
 });
+test("元旦补记能识别去年的日期并保留半碗米饭的分数", () => {
+  const today = "2027-01-01";
+  const text = "午餐吃了1/2碗米饭";
+  assert.deepEqual(mealDate("补记12/31" + text, today), { day: "2026-12-31", text });
+  assert.deepEqual(mealDate(text, today), { day: undefined, text });
+});
 test("不要把复制、分数、无效日期或多日混记当补记", () => {
   assert.equal(mealDate("和昨天一样").day,undefined);
   assert.equal(mealDate("1/2碗米饭").day,undefined);
